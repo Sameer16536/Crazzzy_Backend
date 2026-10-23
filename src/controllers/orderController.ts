@@ -52,14 +52,21 @@ export async function createOrder(req: Request, res: Response, next: NextFunctio
     if (!address || address.userId !== userId) throw createError(404, 'Address not found');
     const shippingAddressStr = `${address.street}, ${address.city}, ${address.state} - ${address.postalCode}`;
 
+    // -- FIX: Batch-fetch ALL products in ONE query instead of one per cart item
+    // (N+1 anti-pattern). Large carts caused sequential DB round-trips that timed
+    // out after ~60 s, showing 'Something went wrong' on checkout.
+    const productIds: number[] = items.map((i: any) => i.productId);
+    const products = await prisma.product.findMany({
+      where: { id: { in: productIds } },
+      include: { variants: true, category: { include: { parent: true } } }
+    });
+    const productMap = new Map(products.map((p: any) => [p.id, p]));
+
     let subtotal = 0;
     const validatedItems: any[] = [];
 
     for (const item of items) {
-      const product = await prisma.product.findUnique({ 
-        where: { id: item.productId },
-        include: { variants: true, category: { include: { parent: true } } }
-      });
+      const product = productMap.get(item.productId);
 
       if (!product) throw createError(404, `Product ID ${item.productId} not found`);
       const isCatActive = product.category?.isActive && (!product.category.parent || product.category.parent.isActive);
@@ -70,7 +77,7 @@ export async function createOrder(req: Request, res: Response, next: NextFunctio
 
       // If a specific variant is selected
       if (item.variantId) {
-        const variant = product.variants.find(v => v.id === item.variantId);
+        const variant = product.variants.find((v: any) => v.id === item.variantId);
         if (!variant) throw createError(400, `Invalid variant for product "${product.title}"`);
         
         // Use variant-specific price if it exists, otherwise use base price

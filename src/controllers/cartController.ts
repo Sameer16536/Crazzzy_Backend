@@ -197,24 +197,32 @@ export async function syncCart(req: Request, res: Response, next: NextFunction) 
     await prisma.cartItem.deleteMany({ where: { cartId: cart.id } });
 
     // 2. Insert new items
-    for (const localItem of items) {
-      const { productId, variantId, quantity } = localItem;
-      const parsedProductId = parseInt(productId as string, 10);
-      const parsedVariantId = variantId ? parseInt(variantId as string, 10) : null;
-      
-      if (isNaN(parsedProductId)) continue;
+    // -- FIX: Batch-fetch active products in one query to avoid N+1 round-trips
+    const parsedItems = items
+      .map((localItem: any) => ({
+        productId: parseInt(localItem.productId as string, 10),
+        variantId: localItem.variantId ? parseInt(localItem.variantId as string, 10) : null,
+        quantity: Math.max(1, localItem.quantity),
+      }))
+      .filter((i: any) => !isNaN(i.productId));
 
-      const product = await prisma.product.findUnique({ where: { id: parsedProductId } });
-      if (!product || !product.isActive) continue;
+    const activeProducts = await prisma.product.findMany({
+      where: { id: { in: parsedItems.map((i: any) => i.productId) }, isActive: true },
+      select: { id: true },
+    });
+    const activeProductIds = new Set(activeProducts.map((p: any) => p.id));
 
-      await prisma.cartItem.create({
-        data: {
-          cartId: cart.id,
-          productId: parsedProductId,
-          productVariantId: parsedVariantId,
-          quantity: Math.max(1, quantity),
-        }
-      });
+    const cartItemsToCreate = parsedItems
+      .filter((i: any) => activeProductIds.has(i.productId))
+      .map((i: any) => ({
+        cartId: cart.id,
+        productId: i.productId,
+        productVariantId: i.variantId,
+        quantity: i.quantity,
+      }));
+
+    if (cartItemsToCreate.length > 0) {
+      await prisma.cartItem.createMany({ data: cartItemsToCreate });
     }
 
     res.json({ success: true });
