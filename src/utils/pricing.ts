@@ -197,7 +197,7 @@ export function calculateOrderPricing(
   }
 
   const discountedTotal = subtotal - comboDiscount;
-  const shippingAmount = (discountedTotal >= 999 || items.length === 0) ? 0 : 99;
+  const shippingAmount = (discountedTotal >= 399 || items.length === 0) ? 0 : 99;
   const totalAmount = discountedTotal + shippingAmount;
 
   return {
