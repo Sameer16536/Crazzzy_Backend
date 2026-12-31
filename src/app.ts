@@ -100,6 +100,7 @@ app.get('/api/health', (_req, res) => {
 import settingsRoutes from './routes/settingsRoutes';
 import cartRoutes from './routes/cartRoutes';
 import rateLimit from 'express-rate-limit';
+import { startUploadCleanupScheduler } from './services/builder/uploadCleanupService';
 
 
 // ── Rate Limiters ─────────────────────────────────────────────────────────────
@@ -138,6 +139,7 @@ const PORT = process.env.PORT || 3000;
 
 app.listen(PORT, () => {
   console.log(`[Crazzzy API] Running on port ${PORT} in ${process.env.NODE_ENV || 'development'} mode`);
+  startUploadCleanupScheduler();
 });
 
 export default app;

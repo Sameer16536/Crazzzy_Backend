@@ -11,6 +11,10 @@ import {
   storeProductionAsset,
   readProductionAsset,
 } from '../services/builder/storageService';
+import {
+  getUploadStorageStats,
+  cleanupCustomUploads,
+} from '../services/builder/uploadCleanupService';
 import { detectImageSignature } from '../services/builder/uploadValidationService';
 
 function invalidateBuilderCaches() {
@@ -1498,9 +1502,38 @@ export async function downloadProductionUpload(req: Request, res: Response, next
     const uploadId = req.params.id as string;
     const upload = await prisma.customUpload.findUnique({ where: { id: uploadId } });
     if (!upload) throw createError(404, 'Custom upload not found');
+    if (upload.status === 'RAW_PRUNED' || upload.status === 'PURGED' || !upload.productionStorageKey) {
+      throw createError(404, 'Raw production artwork was pruned after the order retention window.');
+    }
 
     const asset = await readProductionAsset(upload.productionStorageDriver, upload.productionStorageKey);
     return res.redirect(asset.redirectUrl);
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getAdminUploadStats(req: Request, res: Response, next: NextFunction) {
+  try {
+    const abandonedDays = req.query.abandonedDays ? parseInt(req.query.abandonedDays as string, 10) : 7;
+    const deliveredDays = req.query.deliveredDays ? parseInt(req.query.deliveredDays as string, 10) : 45;
+    const stats = await getUploadStorageStats(
+      isNaN(abandonedDays) ? 7 : abandonedDays,
+      isNaN(deliveredDays) ? 45 : deliveredDays
+    );
+    res.json({ success: true, data: stats });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function runAdminUploadCleanup(req: Request, res: Response, next: NextFunction) {
+  try {
+    const abandonedDays = req.body?.abandonedDays !== undefined ? Number(req.body.abandonedDays) : 7;
+    const deliveredDays = req.body?.deliveredDays !== undefined ? Number(req.body.deliveredDays) : 45;
+    const dryRun = Boolean(req.body?.dryRun);
+    const summary = await cleanupCustomUploads({ abandonedDays, deliveredDays, dryRun });
+    res.json({ success: true, data: summary });
   } catch (err) {
     next(err);
   }

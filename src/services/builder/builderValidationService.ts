@@ -37,7 +37,7 @@ export async function getEffectiveBuilderConfig(productId?: number) {
   if (!base) {
     return {
       mainDesignEnabled: true,
-      maxTotalLayers: 4,
+      maxTotalLayers: 6,
       maxFrontLayers: 2,
       maxBackLayers: 2,
       allowedSides: ['FRONT', 'BACK'],
@@ -177,7 +177,15 @@ export async function validateBuilderConfiguration(input: ConfigurationValidatio
     throw createError(400, 'Please select at least one design, add-on, or custom artwork before continuing.');
   }
 
-  if (layers.length > config.maxTotalLayers) {
+  // Count paired L+R sleeve addons using the same addonId as 1 logical sleeve customization
+  const pairedSleeveCount =
+    layers.some((l) => l.layerType === 'ADDON' && l.placementKey === 'left_sleeve') &&
+    layers.some((l) => l.layerType === 'ADDON' && l.placementKey === 'right_sleeve')
+      ? 1
+      : 0;
+  const effectiveLayerCount = layers.length - pairedSleeveCount;
+
+  if (effectiveLayerCount > config.maxTotalLayers) {
     throw createError(400, `Maximum ${config.maxTotalLayers} total artwork layers allowed.`);
   }
 
@@ -259,10 +267,11 @@ export async function validateBuilderConfiguration(input: ConfigurationValidatio
     }
   }
 
-  // Overlap check
+  // Overlap check (allow ADDON badges like chest logo / sleeve prints to coexist with main DESIGN/CUSTOM_UPLOAD layers)
   if (!config.allowOverlap) {
     for (let i = 0; i < layers.length; i++) {
       for (let j = i + 1; j < layers.length; j++) {
+        if (layers[i].layerType === 'ADDON' || layers[j].layerType === 'ADDON') continue;
         if (boxesOverlap(layers[i], layers[j])) {
           throw createError(400, 'Artwork layers cannot overlap under current product configuration.');
         }

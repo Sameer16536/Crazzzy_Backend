@@ -10,6 +10,8 @@ import {
   validateConfiguration,
   quoteConfiguration,
   saveConfiguration,
+  getConfigurationById,
+  updateConfigurationById,
   approveOrderProductionAdjustment,
 } from '../controllers/builderController';
 
@@ -30,6 +32,8 @@ router.post('/uploads', optionalAuthenticate, builderUpload.single('artwork'), u
 router.post('/validate', optionalAuthenticate, validateConfiguration);
 router.post('/quote', optionalAuthenticate, quoteConfiguration);
 router.post('/configurations', optionalAuthenticate, saveConfiguration);
+router.get('/configurations/:id', optionalAuthenticate, getConfigurationById);
+router.put('/configurations/:id', optionalAuthenticate, updateConfigurationById);
 
 router.post('/orders/:orderId/approve-production', authenticate, approveOrderProductionAdjustment);
 

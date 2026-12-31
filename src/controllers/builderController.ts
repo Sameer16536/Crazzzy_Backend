@@ -127,6 +127,12 @@ export async function getBuilderCategories(req: Request, res: Response, next: Ne
         orderBy: [{ displayOrder: 'asc' }, { name: 'asc' }],
       }),
       prisma.designTag.findMany({
+        where: {
+          designs: { some: { design: { isActive: true, isArchived: false } } },
+        },
+        include: {
+          _count: { select: { designs: true } },
+        },
         orderBy: { name: 'asc' },
       }),
     ]);
@@ -337,7 +343,13 @@ export async function getBuilderDesigns(req: Request, res: Response, next: NextF
         break;
     }
 
-    const [designs, total] = await Promise.all([
+    const categoryWhere: Prisma.DesignWhereInput = {
+      isActive: true,
+      isArchived: false,
+      ...(categoryIds ? { categories: { some: { categoryId: { in: categoryIds } } } } : {}),
+    };
+
+    const [designs, total, scopedTagRows] = await Promise.all([
       prisma.design.findMany({
         where,
         skip,
@@ -351,7 +363,26 @@ export async function getBuilderDesigns(req: Request, res: Response, next: NextF
         },
       }),
       prisma.design.count({ where }),
+      prisma.designTagMap.groupBy({
+        by: ['tagId'],
+        where: { design: categoryWhere },
+        _count: { designId: true },
+        orderBy: { _count: { designId: 'desc' } },
+        take: 18,
+      }),
     ]);
+
+    const scopedTagIds = scopedTagRows.map((r) => r.tagId);
+    const scopedTags = scopedTagIds.length
+      ? await prisma.designTag.findMany({
+          where: { id: { in: scopedTagIds } },
+          select: { id: true, name: true, slug: true },
+        })
+      : [];
+    const tagCountMap = new Map(scopedTagRows.map((r) => [r.tagId, r._count.designId]));
+    const availableTags = scopedTags
+      .sort((a, b) => (tagCountMap.get(b.id) || 0) - (tagCountMap.get(a.id) || 0))
+      .filter((t) => t.name.length <= 24 && !/test\d*|all\d+/i.test(t.name));
 
     const formatted = designs.map((d) => ({
       id: d.id,
@@ -379,6 +410,7 @@ export async function getBuilderDesigns(req: Request, res: Response, next: NextF
     const payload = {
       success: true,
       data: formatted,
+      availableTags,
       meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
     };
 
@@ -750,6 +782,214 @@ export async function saveConfiguration(req: Request, res: Response, next: NextF
         size: validated.size,
         builderVariantId: validated.variant.id,
         layers: configRecord.layers,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * GET /api/builder/configurations/:id
+ * Restores a previously saved CustomerConfiguration so Cart / Studio can display or re-load it.
+ */
+export async function getConfigurationById(req: Request, res: Response, next: NextFunction) {
+  try {
+    res.setHeader('Cache-Control', 'no-store');
+    const id = req.params.id as string;
+    if (!id || id.length > 100) {
+      throw createError(400, 'Invalid configuration ID');
+    }
+
+    const config = await prisma.customerConfiguration.findUnique({
+      where: { id },
+      include: {
+        product: {
+          select: { id: true, title: true, slug: true },
+        },
+        color: { select: { id: true, name: true, slug: true, hexCode: true } },
+        size: { select: { id: true, name: true, code: true } },
+        layers: {
+          orderBy: { zIndex: 'asc' },
+          include: {
+            design: {
+              select: {
+                id: true,
+                title: true,
+                code: true,
+                pricingMode: true,
+                extraPrice: true,
+                assets: {
+                  take: 1,
+                },
+              },
+            },
+            addon: {
+              select: { id: true, name: true, addonType: true, price: true, previewUrl: true },
+            },
+            customUpload: {
+              select: { id: true, originalFilename: true, previewUrl: true, widthPx: true, heightPx: true },
+            },
+          },
+        },
+      },
+    });
+
+    if (!config) {
+      throw createError(404, 'Saved customization not found');
+    }
+
+    const reqGuestToken = getGuestToken(req);
+    if (
+      config.userId &&
+      req.user?.id !== config.userId &&
+      req.user?.role !== 'ADMIN' &&
+      (!config.guestToken || reqGuestToken !== config.guestToken)
+    ) {
+      throw createError(403, 'You do not have permission to view this customization');
+    }
+
+    res.json({
+      success: true,
+      data: {
+        id: config.id,
+        productId: config.productId,
+        colorId: config.colorId,
+        sizeId: config.sizeId,
+        disclaimerAccepted: config.disclaimerAccepted,
+        frontPreviewUrl: config.frontPreviewUrl,
+        backPreviewUrl: config.backPreviewUrl,
+        computedUnitPrice: Number(config.computedUnitPrice),
+        status: config.status,
+        product: config.product,
+        color: config.color,
+        size: config.size,
+        layers: config.layers.map((l) => ({
+          id: l.id,
+          layerType: l.layerType,
+          designId: l.designId,
+          addonId: l.addonId,
+          customUploadId: l.customUploadId,
+          placementKey: l.placementKey,
+          side: l.side,
+          normX: Number(l.normX),
+          normY: Number(l.normY),
+          normWidth: Number(l.normWidth),
+          normHeight: Number(l.normHeight),
+          rotationDeg: Number(l.rotationDeg || 0),
+          physicalWidthInches: l.physicalWidthInches ? Number(l.physicalWidthInches) : null,
+          physicalHeightInches: l.physicalHeightInches ? Number(l.physicalHeightInches) : null,
+          design: l.design
+            ? {
+                ...l.design,
+                extraPrice: Number(l.design.extraPrice),
+                previewUrl: l.design.assets?.[0]?.previewUrl || null,
+                thumbnailUrl: l.design.assets?.[0]?.thumbnailUrl || null,
+              }
+            : null,
+          addon: l.addon
+            ? {
+                ...l.addon,
+                price: Number(l.addon.price),
+              }
+            : null,
+          customUpload: l.customUpload,
+        })),
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * PUT /api/builder/configurations/:id
+ * Updates an existing saved IN_CART CustomerConfiguration (true editing from Cart).
+ */
+export async function updateConfigurationById(req: Request, res: Response, next: NextFunction) {
+  try {
+    const id = req.params.id as string;
+    const existing = await prisma.customerConfiguration.findUnique({ where: { id } });
+    if (!existing) throw createError(404, 'Saved customization not found');
+
+    const reqGuestToken = getGuestToken(req);
+    if (
+      existing.userId &&
+      req.user?.id !== existing.userId &&
+      req.user?.role !== 'ADMIN' &&
+      (!existing.guestToken || reqGuestToken !== existing.guestToken)
+    ) {
+      throw createError(403, 'You do not have permission to edit this customization');
+    }
+
+    const userId = req.user?.id || existing.userId || null;
+    const guestToken = reqGuestToken || existing.guestToken || (!userId ? crypto.randomUUID() : null);
+
+    const quote = await calculateBuilderQuote({
+      ...req.body,
+      userId,
+      guestToken,
+    });
+
+    const { validated } = quote;
+    const disclaimerAccepted = Boolean(req.body.disclaimerAccepted);
+    if (validated.hasCustomUploads && !disclaimerAccepted) {
+      throw createError(400, 'Please accept the custom artwork disclaimer before saving.');
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      await tx.customerConfigurationLayer.deleteMany({ where: { configurationId: id } });
+      return tx.customerConfiguration.update({
+        where: { id },
+        data: {
+          productId: validated.product.id,
+          colorId: validated.color.id,
+          sizeId: validated.size.id,
+          builderVariantId: validated.variant.id,
+          disclaimerAccepted,
+          disclaimerAcceptedAt: disclaimerAccepted ? new Date() : null,
+          frontPreviewUrl: req.body.frontPreviewUrl ?? existing.frontPreviewUrl,
+          backPreviewUrl: req.body.backPreviewUrl ?? existing.backPreviewUrl,
+          computedUnitPrice: quote.unitPrice,
+          pricingBreakdown: quote.breakdown as unknown as Prisma.InputJsonValue,
+          layers: {
+            create: validated.normalizedLayers.map((l, idx) => ({
+              layerType: l.layerType,
+              designId: l.designId || null,
+              addonId: l.addonId || null,
+              customUploadId: l.customUploadId || null,
+              placementKey: l.placementKey,
+              side: l.side,
+              normX: l.normX,
+              normY: l.normY,
+              normWidth: l.normWidth,
+              normHeight: l.normHeight,
+              rotationDeg: l.rotationDeg || 0,
+              physicalWidthInches: l.physicalWidthInches,
+              physicalHeightInches: l.physicalHeightInches,
+              zIndex: idx,
+              metadata: (l.metadata || undefined) as Prisma.InputJsonValue | undefined,
+            })),
+          },
+        },
+        include: { layers: { orderBy: { zIndex: 'asc' } } },
+      });
+    });
+
+    res.json({
+      success: true,
+      guestToken,
+      data: {
+        configurationId: updated.id,
+        unitPrice: quote.unitPrice,
+        breakdown: quote.breakdown,
+        productId: validated.product.id,
+        productTitle: validated.product.title,
+        productSlug: validated.product.slug,
+        color: validated.color,
+        size: validated.size,
+        builderVariantId: validated.variant.id,
+        layers: updated.layers,
       },
     });
   } catch (err) {

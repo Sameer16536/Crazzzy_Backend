@@ -47,6 +47,7 @@ export async function calculateBuilderQuote(input: ConfigurationValidationInput)
   let addonsTotal = 0;
   let customUploadsTotal = 0;
   const usedMainSides = new Set<string>();
+  const billedSleeveAddons = new Set<number>();
 
   for (const layer of normalizedLayers) {
     if (layer.layerType === 'DESIGN' && layer.designId) {
@@ -67,13 +68,30 @@ export async function calculateBuilderQuote(input: ConfigurationValidationInput)
     } else if (layer.layerType === 'ADDON' && layer.addonId) {
       const addon = addonMap.get(layer.addonId);
       if (addon) {
-        const price = Number(addon.price);
-        addonsTotal += price;
-        breakdown.push({
-          label: `Add-on: ${addon.name}`,
-          type: 'ADDON',
-          amount: price,
-        });
+        const isSleeve = layer.placementKey === 'left_sleeve' || layer.placementKey === 'right_sleeve';
+        if (isSleeve) {
+          // Left & Right sleeves applied together are billed ONCE at the single add-on price
+          if (billedSleeveAddons.has(addon.id)) continue;
+          billedSleeveAddons.add(addon.id);
+          const price = Number(addon.price);
+          addonsTotal += price;
+          const hasBoth =
+            normalizedLayers.some((x) => x.addonId === addon.id && x.placementKey === 'left_sleeve') &&
+            normalizedLayers.some((x) => x.addonId === addon.id && x.placementKey === 'right_sleeve');
+          breakdown.push({
+            label: `Add-on: ${addon.name} (${hasBoth ? 'Both Sleeves' : layer.placementKey.replace('_', ' ')})`,
+            type: 'ADDON',
+            amount: price,
+          });
+        } else {
+          const price = Number(addon.price);
+          addonsTotal += price;
+          breakdown.push({
+            label: `Add-on: ${addon.name} (Left Chest)`,
+            type: 'ADDON',
+            amount: price,
+          });
+        }
       }
     } else if (layer.layerType === 'CUSTOM_UPLOAD' && layer.customUploadId) {
       usedMainSides.add(layer.side);

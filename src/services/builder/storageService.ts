@@ -172,3 +172,21 @@ export async function readProductionAsset(
 
   return { redirectUrl: url };
 }
+
+/**
+ * Deletes an asset cleanly from Cloudinary (handles already-deleted assets gracefully).
+ */
+export async function deleteCloudinaryAsset(
+  publicId: string | null | undefined,
+  resourceType: 'image' | 'raw' = 'image',
+  type: 'upload' | 'authenticated' = 'upload'
+): Promise<boolean> {
+  if (!publicId) return false;
+  ensureCloudinaryConfigured();
+  const res = await cloudinary.uploader.destroy(publicId, {
+    resource_type: resourceType,
+    type,
+    invalidate: true,
+  });
+  return res?.result === 'ok' || res?.result === 'not found';
+}

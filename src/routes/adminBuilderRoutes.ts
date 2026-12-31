@@ -40,6 +40,8 @@ import {
   upsertAdminBuilderConfig,
   recomputeDesignRankings,
   downloadProductionUpload,
+  getAdminUploadStats,
+  runAdminUploadCleanup,
   flagSnapshotProductionAdjustment,
 } from '../controllers/adminBuilderController';
 
@@ -106,6 +108,8 @@ router.put('/config', upsertAdminBuilderConfig);
 
 // Rankings & Order Production
 router.post('/rankings/recompute', recomputeDesignRankings);
+router.get('/uploads/stats', getAdminUploadStats);
+router.post('/uploads/cleanup', runAdminUploadCleanup);
 router.get('/uploads/:id/production', downloadProductionUpload);
 router.patch('/snapshots/:snapshotId/production-flag', flagSnapshotProductionAdjustment);
 
