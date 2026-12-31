@@ -492,6 +492,44 @@ export async function archiveAdminDesignCategory(req: Request, res: Response, ne
   }
 }
 
+export async function deleteAdminDesignCategory(req: Request, res: Response, next: NextFunction) {
+  try {
+    const id = parseInt(req.params.id as string, 10);
+    const existing = await prisma.designCategory.findUnique({
+      where: { id },
+      include: { _count: { select: { designs: true, children: true } } },
+    });
+    if (!existing) throw createError(404, 'Category not found');
+
+    if (existing._count.children > 0) {
+      throw createError(400, 'Cannot delete a category that still has subcategories. Move or delete subcategories first.');
+    }
+
+    if (existing._count.designs > 0) {
+      // Soft-archive if designs reference it so historical/catalog links remain safe
+      await prisma.designCategory.update({
+        where: { id },
+        data: { isArchived: true, isActive: false },
+      });
+      invalidateBuilderCaches();
+      return res.json({
+        success: true,
+        archived: true,
+        message: `Category has ${existing._count.designs} design(s) and was safely archived instead of deleted.`,
+      });
+    }
+
+    if (existing.thumbnailPublicId) {
+      await removeFile(existing.thumbnailPublicId).catch(() => {});
+    }
+    await prisma.designCategory.delete({ where: { id } });
+    invalidateBuilderCaches();
+    res.json({ success: true, message: 'Category deleted' });
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function reorderAdminDesignCategories(req: Request, res: Response, next: NextFunction) {
   try {
     const { orders } = req.body; // [{ id, displayOrder, parentId? }]
@@ -547,7 +585,7 @@ export async function deleteAdminDesignTag(req: Request, res: Response, next: Ne
 export async function listAdminDesigns(req: Request, res: Response, next: NextFunction) {
   try {
     const page = Math.max(1, parseInt((req.query.page as string) || '1', 10));
-    const limit = Math.min(100, Math.max(1, parseInt((req.query.limit as string) || '30', 10)));
+    const limit = Math.min(500, Math.max(1, parseInt((req.query.limit as string) || '100', 10)));
     const skip = (page - 1) * limit;
     const search = ((req.query.search as string) || '').trim();
     const categoryId = req.query.categoryId ? parseInt(req.query.categoryId as string, 10) : null;
@@ -853,7 +891,22 @@ export async function updateAdminDesign(req: Request, res: Response, next: NextF
  */
 export async function batchUpdateDesigns(req: Request, res: Response, next: NextFunction) {
   try {
-    const { designIds, addCategoryIds, replaceCategoryIds, addTags, pricingMode, extraPrice, isTrending, isFeatured, isActive } = req.body;
+    const {
+      designIds,
+      addCategoryIds,
+      replaceCategoryIds,
+      removeCategoryIds,
+      addTags,
+      pricingMode,
+      extraPrice,
+      isTrending,
+      isBestSeller,
+      isNewArrival,
+      isFeatured,
+      isRecommended,
+      isActive,
+      isArchived,
+    } = req.body;
     const ids = parseIntArray(designIds);
     if (!ids.length) throw createError(400, 'designIds must be non-empty');
 
@@ -866,11 +919,18 @@ export async function batchUpdateDesigns(req: Request, res: Response, next: Next
             skipDuplicates: true,
           });
         }
-      } else if (Array.isArray(addCategoryIds) && addCategoryIds.length) {
-        await prisma.designCategoryMap.createMany({
-          data: parseIntArray(addCategoryIds).map((categoryId) => ({ designId: id, categoryId })),
-          skipDuplicates: true,
-        });
+      } else {
+        if (Array.isArray(removeCategoryIds) && removeCategoryIds.length) {
+          await prisma.designCategoryMap.deleteMany({
+            where: { designId: id, categoryId: { in: parseIntArray(removeCategoryIds) } },
+          });
+        }
+        if (Array.isArray(addCategoryIds) && addCategoryIds.length) {
+          await prisma.designCategoryMap.createMany({
+            data: parseIntArray(addCategoryIds).map((categoryId) => ({ designId: id, categoryId })),
+            skipDuplicates: true,
+          });
+        }
       }
 
       if (Array.isArray(addTags) && addTags.length) {
@@ -895,8 +955,12 @@ export async function batchUpdateDesigns(req: Request, res: Response, next: Next
     if (pricingMode !== undefined) scalarData.pricingMode = String(pricingMode);
     if (extraPrice !== undefined) scalarData.extraPrice = Number(extraPrice);
     if (isTrending !== undefined) scalarData.isTrending = Boolean(isTrending);
+    if (isBestSeller !== undefined) scalarData.isBestSeller = Boolean(isBestSeller);
+    if (isNewArrival !== undefined) scalarData.isNewArrival = Boolean(isNewArrival);
     if (isFeatured !== undefined) scalarData.isFeatured = Boolean(isFeatured);
+    if (isRecommended !== undefined) scalarData.isRecommended = Boolean(isRecommended);
     if (isActive !== undefined) scalarData.isActive = Boolean(isActive);
+    if (isArchived !== undefined) scalarData.isArchived = Boolean(isArchived);
 
     if (Object.keys(scalarData).length > 0) {
       await prisma.design.updateMany({ where: { id: { in: ids } }, data: scalarData });
@@ -904,6 +968,42 @@ export async function batchUpdateDesigns(req: Request, res: Response, next: Next
 
     invalidateBuilderCaches();
     res.json({ success: true, message: `Updated ${ids.length} design(s)` });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function deleteAdminDesign(req: Request, res: Response, next: NextFunction) {
+  try {
+    const id = parseInt(req.params.id as string, 10);
+    const existing = await prisma.design.findUnique({
+      where: { id },
+      include: { assets: true, _count: { select: { layers: true } } },
+    });
+    if (!existing) throw createError(404, 'Design not found');
+
+    if (existing._count.layers > 0) {
+      await prisma.design.update({
+        where: { id },
+        data: { isArchived: true, isActive: false },
+      });
+      invalidateBuilderCaches();
+      return res.json({
+        success: true,
+        archived: true,
+        message: 'Design is referenced in saved configurations/orders and has been archived safely.',
+      });
+    }
+
+    for (const asset of existing.assets) {
+      if (asset.previewPublicId) {
+        await removeFile(asset.previewPublicId).catch(() => {});
+      }
+    }
+
+    await prisma.design.delete({ where: { id } });
+    invalidateBuilderCaches();
+    res.json({ success: true, message: 'Design deleted permanently' });
   } catch (err) {
     next(err);
   }

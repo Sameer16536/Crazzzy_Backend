@@ -19,12 +19,14 @@ import {
   createAdminDesignCategory,
   updateAdminDesignCategory,
   archiveAdminDesignCategory,
+  deleteAdminDesignCategory,
   reorderAdminDesignCategories,
   createAdminDesignTag,
   deleteAdminDesignTag,
   listAdminDesigns,
   createAdminDesign,
   updateAdminDesign,
+  deleteAdminDesign,
   batchUpdateDesigns,
   bulkCsvImportDesigns,
   listAdminAddons,
@@ -76,6 +78,7 @@ router.post('/categories', adminUpload.single('thumbnail'), createAdminDesignCat
 router.put('/categories/reorder', reorderAdminDesignCategories);
 router.put('/categories/:id', adminUpload.single('thumbnail'), updateAdminDesignCategory);
 router.patch('/categories/:id/archive', archiveAdminDesignCategory);
+router.delete('/categories/:id', deleteAdminDesignCategory);
 router.post('/tags', createAdminDesignTag);
 router.delete('/tags/:id', deleteAdminDesignTag);
 
@@ -83,6 +86,7 @@ router.delete('/tags/:id', deleteAdminDesignTag);
 router.get('/designs', listAdminDesigns);
 router.post('/designs', adminUpload.single('artwork'), createAdminDesign);
 router.put('/designs/:id', adminUpload.single('artwork'), updateAdminDesign);
+router.delete('/designs/:id', deleteAdminDesign);
 router.post('/designs/batch-update', batchUpdateDesigns);
 router.post('/designs/bulk-csv', adminUpload.array('files', 100), bulkCsvImportDesigns);
 
