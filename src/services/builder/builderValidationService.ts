@@ -48,7 +48,7 @@ export async function getEffectiveBuilderConfig(productId?: number) {
       customUploadEnabled: true,
       customUploadPrice: 149,
       addonsEnabled: true,
-      maxUploadSizeMb: 25,
+      maxUploadSizeMb: 10,
       minDpiWarning: 150,
       minDpiBlock: 72,
       maxPixelWidth: 12000,

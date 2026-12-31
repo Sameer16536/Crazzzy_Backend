@@ -669,7 +669,7 @@ export async function createAdminDesign(req: Request, res: Response, next: NextF
       const meta = await sharp(req.file.buffer).metadata();
       const [preview, prod] = await Promise.all([
         storePreviewAsset(req.file.buffer, 'crazzzy/builder/designs', { maxWidth: 1000, generateThumb: true }),
-        storeProductionAsset(req.file.buffer, req.file.originalname, mime, 'designs'),
+        storeProductionAsset(req.file.buffer, req.file.originalname, mime, 'designs', { allowLargeCatalogRef: true }),
       ]);
       assetData = {
         variantRole: 'DEFAULT',
@@ -785,7 +785,7 @@ export async function updateAdminDesign(req: Request, res: Response, next: NextF
       const meta = await sharp(req.file.buffer).metadata();
       const [preview, prod] = await Promise.all([
         storePreviewAsset(req.file.buffer, 'crazzzy/builder/designs', { maxWidth: 1000, generateThumb: true }),
-        storeProductionAsset(req.file.buffer, req.file.originalname, mime, 'designs'),
+        storeProductionAsset(req.file.buffer, req.file.originalname, mime, 'designs', { allowLargeCatalogRef: true }),
       ]);
       await prisma.designAsset.create({
         data: {
@@ -1041,7 +1041,7 @@ export async function bulkCsvImportDesigns(req: Request, res: Response, next: Ne
           const meta = await sharp(matchedFile.buffer).metadata();
           const [preview, prod] = await Promise.all([
             storePreviewAsset(matchedFile.buffer, 'crazzzy/builder/designs', { maxWidth: 1000, generateThumb: true }),
-            storeProductionAsset(matchedFile.buffer, matchedFile.originalname, mime, 'designs'),
+            storeProductionAsset(matchedFile.buffer, matchedFile.originalname, mime, 'designs', { allowLargeCatalogRef: true }),
           ]);
           assetData = {
             variantRole: 'DEFAULT',
@@ -1178,7 +1178,7 @@ export async function createAdminAddon(req: Request, res: Response, next: NextFu
       heightPx = meta.height || null;
       const [preview, prod] = await Promise.all([
         storePreviewAsset(req.file.buffer, 'crazzzy/builder/addons', { maxWidth: 800 }),
-        storeProductionAsset(req.file.buffer, req.file.originalname, mime, 'addons'),
+        storeProductionAsset(req.file.buffer, req.file.originalname, mime, 'addons', { allowLargeCatalogRef: true }),
       ]);
       previewUrl = preview.previewUrl;
       previewPublicId = preview.previewPublicId;
@@ -1246,7 +1246,7 @@ export async function updateAdminAddon(req: Request, res: Response, next: NextFu
       if (!mime) throw createError(400, 'Add-on artwork must be PNG or JPG');
       const [preview, prod] = await Promise.all([
         storePreviewAsset(req.file.buffer, 'crazzzy/builder/addons', { maxWidth: 800 }),
-        storeProductionAsset(req.file.buffer, req.file.originalname, mime, 'addons'),
+        storeProductionAsset(req.file.buffer, req.file.originalname, mime, 'addons', { allowLargeCatalogRef: true }),
       ]);
       previewUrl = preview.previewUrl;
       previewPublicId = preview.previewPublicId;
@@ -1500,12 +1500,7 @@ export async function downloadProductionUpload(req: Request, res: Response, next
     if (!upload) throw createError(404, 'Custom upload not found');
 
     const asset = await readProductionAsset(upload.productionStorageDriver, upload.productionStorageKey);
-    if (asset.redirectUrl) {
-      return res.redirect(asset.redirectUrl);
-    }
-    res.setHeader('Content-Type', upload.mimeType);
-    res.setHeader('Content-Disposition', `attachment; filename="${upload.originalFilename.replace(/"/g, '')}"`);
-    res.send(asset.buffer);
+    return res.redirect(asset.redirectUrl);
   } catch (err) {
     next(err);
   }

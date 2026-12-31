@@ -1,9 +1,8 @@
 import crypto from 'crypto';
-import fs from 'fs';
-import path from 'path';
 import { Readable } from 'stream';
 import sharp from 'sharp';
 import { v2 as cloudinary } from 'cloudinary';
+import { createError } from '../../middlewares/errorMiddleware';
 
 cloudinary.config({
   cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
@@ -11,29 +10,18 @@ cloudinary.config({
   api_secret: process.env.CLOUDINARY_API_SECRET,
 });
 
-export type ProductionStorageDriver = 'local' | 'hetzner' | 'cloudinary';
+export type ProductionStorageDriver = 'cloudinary' | 'catalog_local_ref';
 
-const DEFAULT_LOCAL_DIR = path.resolve(
-  process.env.PRODUCTION_STORAGE_DIR || path.join(process.cwd(), 'storage', 'production')
-);
+const CLOUDINARY_FREE_MAX_BYTES = 9.8 * 1024 * 1024; // Cloudinary Free Plan hard cap is 10MB
 
-function getSigningSecret(): string {
-  return process.env.PRODUCTION_STORAGE_SECRET || process.env.JWT_SECRET || 'crazzzy-storage-dev-secret';
-}
-
-export function getProductionDriver(): ProductionStorageDriver {
-  const configured = (process.env.PRODUCTION_STORAGE_DRIVER || '').toLowerCase();
-  if (configured === 'hetzner' && process.env.HETZNER_STORAGE_UPLOAD_URL) return 'hetzner';
-  if (configured === 'cloudinary') return 'cloudinary';
-  return 'local';
-}
-
-function hasCloudinaryConfig(): boolean {
-  return Boolean(
-    process.env.CLOUDINARY_CLOUD_NAME &&
-      process.env.CLOUDINARY_API_KEY &&
-      process.env.CLOUDINARY_API_SECRET
-  );
+function ensureCloudinaryConfigured() {
+  if (
+    !process.env.CLOUDINARY_CLOUD_NAME ||
+    !process.env.CLOUDINARY_API_KEY ||
+    !process.env.CLOUDINARY_API_SECRET
+  ) {
+    throw createError(500, 'Cloudinary credentials are not configured on the server.');
+  }
 }
 
 export function uploadBufferToCloudinary(
@@ -42,6 +30,7 @@ export function uploadBufferToCloudinary(
   resourceType: 'image' | 'raw' = 'image',
   type: 'upload' | 'authenticated' = 'upload'
 ): Promise<{ secure_url: string; public_id: string }> {
+  ensureCloudinaryConfigured();
   return new Promise((resolve, reject) => {
     const stream = cloudinary.uploader.upload_stream(
       { folder, resource_type: resourceType, type },
@@ -56,8 +45,7 @@ export function uploadBufferToCloudinary(
 
 /**
  * Generates lightweight WebP preview (max 1000px) and optional thumbnail (360px)
- * and uploads to Cloudinary Free Plan (zero Cloudinary transformations).
- * Falls back to local /public/builder-previews when Cloudinary env vars are absent.
+ * locally with Sharp, then uploads straight to Cloudinary (zero Cloudinary transformations).
  */
 export async function storePreviewAsset(
   buffer: Buffer,
@@ -65,7 +53,7 @@ export async function storePreviewAsset(
   options: { maxWidth?: number; generateThumb?: boolean } = {}
 ): Promise<{
   previewUrl: string;
-  previewPublicId: string | null;
+  previewPublicId: string;
   thumbnailUrl: string;
   thumbnailPublicId: string | null;
 }> {
@@ -85,137 +73,102 @@ export async function storePreviewAsset(
       .toBuffer();
   }
 
-  if (hasCloudinaryConfig()) {
-    const previewRes = await uploadBufferToCloudinary(previewBuffer, folder, 'image', 'upload');
-    let thumbnailUrl = previewRes.secure_url;
-    let thumbnailPublicId: string | null = null;
-    if (thumbBuffer) {
-      const thumbRes = await uploadBufferToCloudinary(thumbBuffer, `${folder}/thumbs`, 'image', 'upload');
-      thumbnailUrl = thumbRes.secure_url;
-      thumbnailPublicId = thumbRes.public_id;
-    }
-    return {
-      previewUrl: previewRes.secure_url,
-      previewPublicId: previewRes.public_id,
-      thumbnailUrl,
-      thumbnailPublicId,
-    };
-  }
+  const previewRes = await uploadBufferToCloudinary(previewBuffer, folder, 'image', 'upload');
+  let thumbnailUrl = previewRes.secure_url;
+  let thumbnailPublicId: string | null = null;
 
-  // Local fallback for offline/dev testing
-  const publicDir = path.join(process.cwd(), 'public', 'builder-previews', folder.replace(/[^a-zA-Z0-9/_-]/g, '_'));
-  fs.mkdirSync(publicDir, { recursive: true });
-  const id = crypto.randomUUID();
-  const previewFilename = `${id}.webp`;
-  fs.writeFileSync(path.join(publicDir, previewFilename), previewBuffer);
-  const previewUrl = `/public/builder-previews/${folder.replace(/[^a-zA-Z0-9/_-]/g, '_')}/${previewFilename}`;
-
-  let thumbnailUrl = previewUrl;
   if (thumbBuffer) {
-    const thumbFilename = `${id}-thumb.webp`;
-    fs.writeFileSync(path.join(publicDir, thumbFilename), thumbBuffer);
-    thumbnailUrl = `/public/builder-previews/${folder.replace(/[^a-zA-Z0-9/_-]/g, '_')}/${thumbFilename}`;
+    const thumbRes = await uploadBufferToCloudinary(thumbBuffer, `${folder}/thumbs`, 'image', 'upload');
+    thumbnailUrl = thumbRes.secure_url;
+    thumbnailPublicId = thumbRes.public_id;
   }
 
   return {
-    previewUrl,
-    previewPublicId: null,
+    previewUrl: previewRes.secure_url,
+    previewPublicId: previewRes.public_id,
     thumbnailUrl,
-    thumbnailPublicId: null,
+    thumbnailPublicId,
   };
 }
 
 /**
- * Stores original untouched production-quality artwork using the configured driver.
- * Never compresses or downgrades the original file.
+ * Uploads full-resolution production artwork directly to Cloudinary (authenticated resource).
+ * Never writes files to the backend server filesystem.
+ *
+ * For files slightly over Cloudinary Free Plan's 10MB limit, tries lossless PNG compression
+ * (keeping 100% original pixel dimensions). For catalog master files that still exceed 10MB,
+ * returns `catalog_local_ref` when `allowLargeCatalogRef` is true so metadata + SHA-256 are kept.
  */
 export async function storeProductionAsset(
   buffer: Buffer,
-  originalFilename: string,
+  _originalFilename: string,
   mimeType: string,
-  subfolder: string
+  subfolder: string,
+  options: { allowLargeCatalogRef?: boolean } = {}
 ): Promise<{
   driver: ProductionStorageDriver;
-  storageKey: string;
+  storageKey: string | null;
   sha256: string;
 }> {
   const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
-  const ext = path.extname(originalFilename || '').toLowerCase() || (mimeType === 'image/png' ? '.png' : '.jpg');
-  const safeSubfolder = subfolder.replace(/[^a-zA-Z0-9/_-]/g, '_');
-  const storageKey = `${safeSubfolder}/${sha256.slice(0, 16)}-${crypto.randomUUID()}${ext}`;
-  const driver = getProductionDriver();
+  let uploadBuffer = buffer;
 
-  if (driver === 'hetzner' && process.env.HETZNER_STORAGE_UPLOAD_URL) {
-    const response = await fetch(process.env.HETZNER_STORAGE_UPLOAD_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': mimeType,
-        'X-Storage-Key': storageKey,
-        'X-Storage-Secret': getSigningSecret(),
-      },
-      body: new Uint8Array(buffer),
-    });
-    if (!response.ok) {
-      throw new Error(`Hetzner production storage upload failed (${response.status})`);
+  if (uploadBuffer.byteLength > CLOUDINARY_FREE_MAX_BYTES && mimeType === 'image/png') {
+    const losslessOptimized = await sharp(buffer)
+      .png({ compressionLevel: 9, adaptiveFiltering: true })
+      .toBuffer();
+    if (losslessOptimized.byteLength < uploadBuffer.byteLength) {
+      uploadBuffer = losslessOptimized;
     }
-    return { driver: 'hetzner', storageKey, sha256 };
   }
 
-  if (driver === 'cloudinary' && hasCloudinaryConfig() && buffer.byteLength <= 9.5 * 1024 * 1024) {
-    const res = await uploadBufferToCloudinary(buffer, `crazzzy/production/${safeSubfolder}`, 'raw', 'authenticated');
-    return { driver: 'cloudinary', storageKey: res.public_id, sha256 };
+  if (uploadBuffer.byteLength > CLOUDINARY_FREE_MAX_BYTES) {
+    if (options.allowLargeCatalogRef) {
+      // Catalog master PNG (>10MB) is kept in the studio master folder; preview lives on Cloudinary
+      return {
+        driver: 'catalog_local_ref',
+        storageKey: null,
+        sha256,
+      };
+    }
+    throw createError(
+      413,
+      'File exceeds Cloudinary 10 MB upload limit even after lossless optimization. Please upload a file under 10 MB.'
+    );
   }
 
-  // Default: local persistent volume (on Hetzner or local dev)
-  const targetPath = path.join(DEFAULT_LOCAL_DIR, storageKey);
-  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-  fs.writeFileSync(targetPath, buffer);
-  return { driver: 'local', storageKey, sha256 };
+  const safeSubfolder = subfolder.replace(/[^a-zA-Z0-9/_-]/g, '_');
+  const res = await uploadBufferToCloudinary(
+    uploadBuffer,
+    `crazzzy/builder/production/${safeSubfolder}`,
+    'raw',
+    'authenticated'
+  );
+
+  return {
+    driver: 'cloudinary',
+    storageKey: res.public_id,
+    sha256,
+  };
 }
 
+/**
+ * Generates a short-lived signed Cloudinary download URL for admin order fulfillment.
+ */
 export async function readProductionAsset(
   driver: string,
-  storageKey: string
-): Promise<{ buffer?: Buffer; redirectUrl?: string }> {
-  if (driver === 'hetzner' && process.env.HETZNER_STORAGE_DOWNLOAD_URL) {
-    const token = signProductionKey(storageKey, 300);
-    const url = `${process.env.HETZNER_STORAGE_DOWNLOAD_URL}?key=${encodeURIComponent(storageKey)}&token=${encodeURIComponent(token)}`;
-    return { redirectUrl: url };
+  storageKey: string | null
+): Promise<{ redirectUrl: string }> {
+  ensureCloudinaryConfigured();
+  if (driver !== 'cloudinary' || !storageKey) {
+    throw createError(404, 'Production asset is not stored on Cloudinary (check studio master filename on order snapshot).');
   }
 
-  if (driver === 'cloudinary') {
-    const url = cloudinary.utils.private_download_url(storageKey, '', {
-      resource_type: 'raw',
-      type: 'authenticated',
-      expires_at: Math.floor(Date.now() / 1000) + 300,
-    });
-    return { redirectUrl: url };
-  }
+  const url = cloudinary.utils.private_download_url(storageKey, '', {
+    resource_type: 'raw',
+    type: 'authenticated',
+    expires_at: Math.floor(Date.now() / 1000) + 300,
+  });
 
-  // Prevent path traversal
-  const resolved = path.resolve(DEFAULT_LOCAL_DIR, storageKey);
-  if (!resolved.startsWith(DEFAULT_LOCAL_DIR)) {
-    throw new Error('Invalid storage key');
-  }
-  if (!fs.existsSync(resolved)) {
-    throw new Error('Production asset not found on disk');
-  }
-  return { buffer: fs.readFileSync(resolved) };
-}
-
-export function signProductionKey(storageKey: string, ttlSeconds = 900): string {
-  const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
-  const payload = `${storageKey}|${exp}`;
-  const sig = crypto.createHmac('sha256', getSigningSecret()).update(payload).digest('hex');
-  return `${exp}.${sig}`;
-}
-
-export function verifyProductionKey(storageKey: string, token: string): boolean {
-  const [expStr, sig] = (token || '').split('.');
-  const exp = parseInt(expStr || '0', 10);
-  if (!exp || !sig || Math.floor(Date.now() / 1000) > exp) return false;
-  const expected = crypto.createHmac('sha256', getSigningSecret()).update(`${storageKey}|${exp}`).digest('hex');
-  const a = Buffer.from(expected);
-  const b = Buffer.from(sig);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
+  return { redirectUrl: url };
 }

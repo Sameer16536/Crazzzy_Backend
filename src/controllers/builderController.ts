@@ -567,6 +567,10 @@ export async function uploadCustomArtwork(req: Request, res: Response, next: Nex
       storeProductionAsset(req.file.buffer, req.file.originalname, analysis.mimeType, 'custom-uploads'),
     ]);
 
+    if (!productionAsset.storageKey) {
+      throw createError(500, 'Failed to store production asset on Cloudinary.');
+    }
+
     const upload = await prisma.customUpload.create({
       data: {
         userId,

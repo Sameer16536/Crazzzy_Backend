@@ -487,7 +487,7 @@ model BuilderConfig {
   customUploadEnabled   Boolean  @default(true) @map("custom_upload_enabled")
   customUploadPrice     Decimal  @default(149) @map("custom_upload_price") @db.Decimal(10, 2)
   addonsEnabled         Boolean  @default(true) @map("addons_enabled")
-  maxUploadSizeMb       Int      @default(25) @map("max_upload_size_mb")
+  maxUploadSizeMb       Int      @default(10) @map("max_upload_size_mb")
   minDpiWarning         Int      @default(150) @map("min_dpi_warning")
   minDpiBlock           Int      @default(72) @map("min_dpi_block")
   maxPixelWidth         Int      @default(12000) @map("max_pixel_width")
