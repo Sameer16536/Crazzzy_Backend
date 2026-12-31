@@ -137,17 +137,10 @@ export async function validateAndAnalyzeCustomUpload(
   const dpiY = metadata.density || 150;
   const hasAlpha = Boolean(metadata.hasAlpha);
 
-  // Compute dominant tone from RGB channel means
-  const rMean = stats.channels[0]?.mean ?? 128;
-  const gMean = stats.channels[1]?.mean ?? 128;
-  const bMean = stats.channels[2]?.mean ?? 128;
-  const luminance = 0.2126 * rMean + 0.7152 * gMean + 0.0722 * bMean;
-  const dominantTone: 'LIGHT' | 'DARK' | 'MIXED' =
-    luminance > 195 ? 'LIGHT' : luminance < 65 ? 'DARK' : 'MIXED';
-
-  // Detect opaque white background (common on JPG or flattened PNG)
+  // Detect opaque white background, excessive padding, and opaque-pixel dominant tone
   let hasWhiteBackground = false;
   let excessivePadding = false;
+  let dominantTone: 'LIGHT' | 'DARK' | 'MIXED' = 'MIXED';
   try {
     const sample = await sharp(buffer)
       .resize({ width: 128, height: 128, fit: 'inside', withoutEnlargement: true })
@@ -160,6 +153,8 @@ export async function validateAndAnalyzeCustomUpload(
     let borderPixels = 0;
     let whiteOpaqueBorder = 0;
     let transparentPixels = 0;
+    let opaqueLumSum = 0;
+    let opaqueCount = 0;
     const totalPixels = w * h;
 
     for (let y = 0; y < h; y++) {
@@ -169,7 +164,12 @@ export async function validateAndAnalyzeCustomUpload(
         const g = data[idx + 1];
         const b = data[idx + 2];
         const a = data[idx + 3];
-        if (a < 15) transparentPixels++;
+        if (a < 15) {
+          transparentPixels++;
+        } else {
+          opaqueLumSum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          opaqueCount++;
+        }
         if (x === 0 || y === 0 || x === w - 1 || y === h - 1) {
           borderPixels++;
           if (a > 240 && r > 242 && g > 242 && b > 242) {
@@ -178,6 +178,12 @@ export async function validateAndAnalyzeCustomUpload(
         }
       }
     }
+
+    const rMean = stats.channels[0]?.mean ?? 128;
+    const gMean = stats.channels[1]?.mean ?? 128;
+    const bMean = stats.channels[2]?.mean ?? 128;
+    const lum = opaqueCount > 0 ? opaqueLumSum / opaqueCount : 0.2126 * rMean + 0.7152 * gMean + 0.0722 * bMean;
+    dominantTone = lum > 195 ? 'LIGHT' : lum < 65 ? 'DARK' : 'MIXED';
 
     hasWhiteBackground = borderPixels > 0 && whiteOpaqueBorder / borderPixels > 0.75;
     excessivePadding = hasAlpha && totalPixels > 0 && transparentPixels / totalPixels > 0.72;
@@ -215,7 +221,7 @@ export async function validateAndAnalyzeCustomUpload(
     warnings.push({
       code: 'EXCESSIVE_PADDING',
       severity: 'info',
-      message: 'Your PNG has large transparent margins around the graphic. You can manually resize it inside the print zone.',
+      message: 'Your PNG has large transparent margins around the graphic. Cropping empty edges gives a larger print.',
     });
   }
 

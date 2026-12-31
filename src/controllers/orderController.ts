@@ -76,6 +76,9 @@ export async function createOrder(req: Request, res: Response, next: NextFunctio
           include: { layers: { orderBy: { zIndex: 'asc' } } },
         });
         if (!cfg) throw createError(404, 'Custom T-shirt configuration not found');
+        if (cfg.userId && cfg.userId !== userId) {
+          throw createError(403, 'You do not have permission to order this customization');
+        }
 
         const quote = await calculateBuilderQuote({
           productId: cfg.productId,

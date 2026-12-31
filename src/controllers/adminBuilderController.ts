@@ -1410,39 +1410,82 @@ export async function getAdminBuilderConfigs(_req: Request, res: Response, next:
 export async function upsertAdminBuilderConfig(req: Request, res: Response, next: NextFunction) {
   try {
     const productId = req.body.productId ? parseInt(req.body.productId, 10) : null;
+    const existing = await prisma.builderConfig.findFirst({ where: { productId } });
+    const defaultPlacements = ['front_centre', 'back_centre', 'left_chest', 'left_sleeve', 'right_sleeve', 'back_neck'];
+
     const data = {
-      mainDesignEnabled: req.body.mainDesignEnabled !== false,
-      maxTotalLayers: Number(req.body.maxTotalLayers ?? 4),
-      maxFrontLayers: Number(req.body.maxFrontLayers ?? 2),
-      maxBackLayers: Number(req.body.maxBackLayers ?? 2),
-      allowedSides: parseStringArray(req.body.allowedSides || ['FRONT', 'BACK']),
-      allowedPlacements: parseStringArray(req.body.allowedPlacements || ['front_centre', 'back_centre']),
-      allowDuplicateDesign: Boolean(req.body.allowDuplicateDesign),
-      allowOverlap: Boolean(req.body.allowOverlap),
-      allowSameZoneMultiple: Boolean(req.body.allowSameZoneMultiple),
-      customUploadEnabled: req.body.customUploadEnabled !== false,
-      customUploadPrice: Number(req.body.customUploadPrice ?? 149),
-      addonsEnabled: req.body.addonsEnabled !== false,
-      maxUploadSizeMb: Number(req.body.maxUploadSizeMb ?? 25),
-      minDpiWarning: Number(req.body.minDpiWarning ?? 150),
-      minDpiBlock: Number(req.body.minDpiBlock ?? 72),
-      maxPixelWidth: Number(req.body.maxPixelWidth ?? 12000),
-      maxPixelHeight: Number(req.body.maxPixelHeight ?? 12000),
-      allowedUploadMimes: parseStringArray(req.body.allowedUploadMimes || ['image/png', 'image/jpeg']),
-      frontPlacementFee: Number(req.body.frontPlacementFee ?? 0),
-      backPlacementFee: Number(req.body.backPlacementFee ?? 0),
-      twoSidePrintFee: Number(req.body.twoSidePrintFee ?? 100),
-      disclaimerEmail: String(req.body.disclaimerEmail || 'support@crazzzy.in'),
-      disclaimerPhone: String(req.body.disclaimerPhone || '+91-9876543210'),
-      rankingWindowDays: Number(req.body.rankingWindowDays ?? 30),
-      sizeChartData: req.body.sizeChartData ?? undefined,
-      isActive: req.body.isActive !== false,
+      mainDesignEnabled:
+        req.body.mainDesignEnabled !== undefined
+          ? req.body.mainDesignEnabled !== false
+          : (existing?.mainDesignEnabled ?? true),
+      maxTotalLayers: Number(req.body.maxTotalLayers ?? existing?.maxTotalLayers ?? 6),
+      maxFrontLayers: Number(req.body.maxFrontLayers ?? existing?.maxFrontLayers ?? 1),
+      maxBackLayers: Number(req.body.maxBackLayers ?? existing?.maxBackLayers ?? 1),
+      allowedSides: parseStringArray(req.body.allowedSides ?? existing?.allowedSides ?? ['FRONT', 'BACK']),
+      allowedPlacements: parseStringArray(
+        req.body.allowedPlacements ?? existing?.allowedPlacements ?? defaultPlacements
+      ),
+      allowDuplicateDesign:
+        req.body.allowDuplicateDesign !== undefined
+          ? Boolean(req.body.allowDuplicateDesign)
+          : (existing?.allowDuplicateDesign ?? false),
+      allowOverlap:
+        req.body.allowOverlap !== undefined
+          ? Boolean(req.body.allowOverlap)
+          : (existing?.allowOverlap ?? false),
+      allowSameZoneMultiple:
+        req.body.allowSameZoneMultiple !== undefined
+          ? Boolean(req.body.allowSameZoneMultiple)
+          : (existing?.allowSameZoneMultiple ?? false),
+      customUploadEnabled:
+        req.body.customUploadEnabled !== undefined
+          ? req.body.customUploadEnabled !== false
+          : (existing?.customUploadEnabled ?? true),
+      customUploadPrice: Number(req.body.customUploadPrice ?? existing?.customUploadPrice ?? 0),
+      addonsEnabled:
+        req.body.addonsEnabled !== undefined
+          ? req.body.addonsEnabled !== false
+          : (existing?.addonsEnabled ?? true),
+      maxUploadSizeMb: Number(req.body.maxUploadSizeMb ?? existing?.maxUploadSizeMb ?? 10),
+      minDpiWarning: Number(req.body.minDpiWarning ?? existing?.minDpiWarning ?? 150),
+      minDpiBlock: Number(req.body.minDpiBlock ?? existing?.minDpiBlock ?? 72),
+      maxPixelWidth: Number(req.body.maxPixelWidth ?? existing?.maxPixelWidth ?? 12000),
+      maxPixelHeight: Number(req.body.maxPixelHeight ?? existing?.maxPixelHeight ?? 12000),
+      allowedUploadMimes: parseStringArray(
+        req.body.allowedUploadMimes ?? existing?.allowedUploadMimes ?? ['image/png', 'image/jpeg']
+      ),
+      frontPlacementFee: Number(req.body.frontPlacementFee ?? existing?.frontPlacementFee ?? 0),
+      backPlacementFee: Number(req.body.backPlacementFee ?? existing?.backPlacementFee ?? 0),
+      twoSidePrintFee: Number(req.body.twoSidePrintFee ?? (existing as any)?.twoSidePrintFee ?? 100),
+      disclaimerEmail: String(req.body.disclaimerEmail ?? existing?.disclaimerEmail ?? 'support@crazzzy.in'),
+      disclaimerPhone: String(req.body.disclaimerPhone ?? existing?.disclaimerPhone ?? '+91-9876543210'),
+      rankingWindowDays: Number(req.body.rankingWindowDays ?? existing?.rankingWindowDays ?? 30),
+      sizeChartData: req.body.sizeChartData ?? (existing?.sizeChartData as any) ?? undefined,
+      isActive:
+        req.body.isActive !== undefined
+          ? req.body.isActive !== false
+          : (existing?.isActive ?? true),
     };
 
-    const existing = await prisma.builderConfig.findFirst({ where: { productId } });
     const cfg = existing
       ? await prisma.builderConfig.update({ where: { id: existing.id }, data })
       : await prisma.builderConfig.create({ data: { ...data, productId } });
+
+    // When saving global settings with applyToAllProducts, sync shared fees/rules across product configs
+    if (productId === null && req.body.applyToAllProducts) {
+      await prisma.builderConfig.updateMany({
+        where: { productId: { not: null } },
+        data: {
+          twoSidePrintFee: data.twoSidePrintFee,
+          customUploadEnabled: data.customUploadEnabled,
+          customUploadPrice: data.customUploadPrice,
+          addonsEnabled: data.addonsEnabled,
+          maxUploadSizeMb: data.maxUploadSizeMb,
+          disclaimerEmail: data.disclaimerEmail,
+          disclaimerPhone: data.disclaimerPhone,
+        },
+      });
+    }
 
     invalidateBuilderCaches();
     res.json({ success: true, data: cfg });
@@ -1507,6 +1550,15 @@ export async function downloadProductionUpload(req: Request, res: Response, next
     }
 
     const asset = await readProductionAsset(upload.productionStorageDriver, upload.productionStorageKey);
+    if (req.query.mode === 'url') {
+      return res.json({
+        success: true,
+        data: {
+          downloadUrl: asset.redirectUrl,
+          filename: upload.originalFilename,
+        },
+      });
+    }
     return res.redirect(asset.redirectUrl);
   } catch (err) {
     next(err);
