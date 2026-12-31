@@ -79,4 +79,8 @@ export const CACHE_TAGS = {
   PRODUCTS: 'products',
   CATEGORIES: 'categories',
   SETTINGS: 'settings',
+  BUILDER_BOOTSTRAP: 'builder_bootstrap',
+  BUILDER_CATEGORIES: 'builder_categories',
+  BUILDER_DESIGNS: 'builder_designs',
+  BUILDER_ADDONS: 'builder_addons',
 } as const;

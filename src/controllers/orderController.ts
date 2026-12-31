@@ -7,6 +7,8 @@ import { sendOrderReceiptEmail } from '../config/mail';
 import { OrderStatus, DiscountType } from '@prisma/client';
 import Razorpay from 'razorpay';
 import { calculateOrderPricing, PricingItem } from '../utils/pricing';
+import { calculateBuilderQuote } from '../services/builder/builderPricingService';
+import { createImmutableSnapshotFromConfig } from '../services/builder/snapshotService';
 
 let razorpay: Razorpay;
 if (process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET) {
@@ -23,6 +25,7 @@ export const createOrderValidation = [
   body('items').isArray({ min: 1 }).withMessage('items must be a non-empty array'),
   body('items.*.productId').isInt({ min: 1 }).withMessage('Each item must have a valid productId'),
   body('items.*.quantity').isInt({ min: 1 }).withMessage('Each item must have a valid quantity (min 1)'),
+  body('items.*.configurationId').optional({ nullable: true }).isUUID().withMessage('Invalid configurationId'),
   body('addressId').notEmpty().withMessage('Address ID is required'),
   body('phoneNumber').trim().notEmpty(),
   body('couponCode').optional().trim(),
@@ -64,8 +67,53 @@ export async function createOrder(req: Request, res: Response, next: NextFunctio
 
     let subtotal = 0;
     const validatedItems: any[] = [];
+    const customConfigItems: { productId: number; configurationId: string; quantity: number; price: number }[] = [];
 
     for (const item of items) {
+      if (item.configurationId) {
+        const cfg = await prisma.customerConfiguration.findUnique({
+          where: { id: String(item.configurationId) },
+          include: { layers: { orderBy: { zIndex: 'asc' } } },
+        });
+        if (!cfg) throw createError(404, 'Custom T-shirt configuration not found');
+        if (cfg.userId && cfg.userId !== userId) {
+          throw createError(403, 'You do not have permission to order this customization');
+        }
+
+        const quote = await calculateBuilderQuote({
+          productId: cfg.productId,
+          colorId: cfg.colorId,
+          sizeId: cfg.sizeId,
+          quantity: item.quantity,
+          disclaimerAccepted: cfg.disclaimerAccepted,
+          userId,
+          guestToken: cfg.guestToken,
+          layers: cfg.layers.map((l) => ({
+            layerType: l.layerType as 'DESIGN' | 'ADDON' | 'CUSTOM_UPLOAD',
+            designId: l.designId,
+            addonId: l.addonId,
+            customUploadId: l.customUploadId,
+            placementKey: l.placementKey,
+            side: l.side,
+            normX: Number(l.normX),
+            normY: Number(l.normY),
+            normWidth: Number(l.normWidth),
+            normHeight: Number(l.normHeight),
+            rotationDeg: Number(l.rotationDeg),
+            metadata: (l.metadata as Record<string, any>) || null,
+          })),
+        });
+
+        subtotal += quote.lineTotal;
+        customConfigItems.push({
+          productId: cfg.productId,
+          configurationId: cfg.id,
+          quantity: item.quantity,
+          price: quote.unitPrice,
+        });
+        continue;
+      }
+
       const product = productMap.get(item.productId);
 
       if (!product) throw createError(404, `Product ID ${item.productId} not found`);
@@ -128,8 +176,9 @@ export async function createOrder(req: Request, res: Response, next: NextFunctio
       if (discountApplied > subtotal) discountApplied = subtotal;
     }
 
-    const shippingAmount = pricing.shippingAmount;
-    const totalAmount = subtotal - discountApplied + shippingAmount;
+    const totalDiscountedSubtotal = subtotal - discountApplied;
+    const shippingAmount = (totalDiscountedSubtotal >= 399 || (validatedItems.length === 0 && customConfigItems.length === 0)) ? 0 : 99;
+    const totalAmount = totalDiscountedSubtotal + shippingAmount;
     const amountInPaise = Math.round(totalAmount * 100);
 
     if (amountInPaise < 100) {
@@ -143,6 +192,31 @@ export async function createOrder(req: Request, res: Response, next: NextFunctio
     });
 
     const newOrder = await prisma.$transaction(async (tx) => {
+      const snapshotOrderItems: {
+        productId: number;
+        productVariantId: number | null;
+        configurationSnapshotId: number | null;
+        quantity: number;
+        price: number;
+      }[] = validatedItems.map((item) => ({
+        productId: item.productId,
+        productVariantId: item.variantId,
+        configurationSnapshotId: null,
+        quantity: item.quantity,
+        price: item.price,
+      }));
+
+      for (const cItem of customConfigItems) {
+        const snapRes = await createImmutableSnapshotFromConfig(tx, cItem.configurationId, cItem.quantity, userId);
+        snapshotOrderItems.push({
+          productId: cItem.productId,
+          productVariantId: null,
+          configurationSnapshotId: snapRes.snapshot.id,
+          quantity: cItem.quantity,
+          price: snapRes.unitPrice,
+        });
+      }
+
       const order = await tx.order.create({
         data: {
           userId,
@@ -155,12 +229,7 @@ export async function createOrder(req: Request, res: Response, next: NextFunctio
           discountApplied,
           shippingAmount,
           items: {
-            create: validatedItems.map(item => ({
-              productId: item.productId,
-              productVariantId: item.variantId,
-              quantity: item.quantity,
-              price: item.price
-            }))
+            create: snapshotOrderItems,
           }
         }
       });
@@ -232,7 +301,14 @@ export async function getUserOrders(req: Request, res: Response, next: NextFunct
   try {
     const orders = await prisma.order.findMany({
       where: { userId: req.user!.id },
-      include: { items: { include: { product: { select: { title: true, imageUrl: true } } } } },
+      include: {
+        items: {
+          include: {
+            product: { select: { title: true, imageUrl: true } },
+            configurationSnapshot: true,
+          },
+        },
+      },
       orderBy: { createdAt: 'desc' }
     });
     res.json({ success: true, data: orders });
@@ -248,7 +324,14 @@ export async function getOrderById(req: Request, res: Response, next: NextFuncti
       where: isAdmin
         ? { id: orderId }
         : { id: orderId, userId: req.user!.id },
-      include: { items: { include: { product: { select: { title: true, imageUrl: true } } } } }
+      include: {
+        items: {
+          include: {
+            product: { select: { title: true, imageUrl: true } },
+            configurationSnapshot: true,
+          },
+        },
+      },
     });
     if (!order) throw createError(404, 'Order not found');
     res.json({ success: true, data: order });
@@ -263,7 +346,7 @@ export async function cancelOrder(req: Request, res: Response, next: NextFunctio
 
     const order = await prisma.order.findFirst({
       where: isAdmin ? { id: orderId } : { id: orderId, userId },
-      include: { items: true }
+      include: { items: { include: { configurationSnapshot: true } } }
     });
 
     if (!order) throw createError(404, 'Order not found');
@@ -309,18 +392,25 @@ export async function cancelOrder(req: Request, res: Response, next: NextFunctio
         }
       });
 
-      // Restore product/variant stock
-      for (const item of order.items) {
-        if (item.productVariantId) {
-          await tx.productVariant.update({
-            where: { id: item.productVariantId },
-            data: { stock: { increment: item.quantity } }
-          });
-        } else {
-          await tx.product.update({
-            where: { id: item.productId },
-            data: { stock: { increment: item.quantity } }
-          });
+      // Restore product/variant stock (only if payment was confirmed and stock was decremented)
+      if (order.status === OrderStatus.PAID) {
+        for (const item of order.items) {
+          if (item.configurationSnapshotId && item.configurationSnapshot?.builderVariantId) {
+            await tx.builderProductVariant.update({
+              where: { id: item.configurationSnapshot.builderVariantId },
+              data: { stock: { increment: item.quantity } },
+            });
+          } else if (item.productVariantId) {
+            await tx.productVariant.update({
+              where: { id: item.productVariantId },
+              data: { stock: { increment: item.quantity } }
+            });
+          } else {
+            await tx.product.update({
+              where: { id: item.productId },
+              data: { stock: { increment: item.quantity } }
+            });
+          }
         }
       }
 
@@ -349,7 +439,10 @@ export async function cancelOrder(req: Request, res: Response, next: NextFunctio
 export async function confirmOrderPayment(orderId: number, razorpayPaymentId: string) {
   const order = await prisma.order.findUnique({
     where: { id: orderId },
-    include: { user: true, items: { include: { product: true } } }
+    include: {
+      user: true,
+      items: { include: { product: true, configurationSnapshot: true } },
+    },
   });
 
   if (!order) throw createError(404, 'Order not found');
@@ -364,7 +457,26 @@ export async function confirmOrderPayment(orderId: number, razorpayPaymentId: st
 
     // 2. Atomic Stock Decrement with check
     for (const item of order.items) {
-      if (item.productVariantId) {
+      if (item.configurationSnapshotId && item.configurationSnapshot?.builderVariantId) {
+        const update = await tx.builderProductVariant.updateMany({
+          where: { id: item.configurationSnapshot.builderVariantId, stock: { gte: item.quantity } },
+          data: { stock: { decrement: item.quantity } },
+        });
+        if (update.count === 0) {
+          throw createError(400, `Insufficient stock for custom T-shirt variant in order #${order.id}`);
+        }
+        // Increment salesCount for designs used in this snapshot
+        const snapData = item.configurationSnapshot.snapshotData as any;
+        for (const layer of snapData?.layers || []) {
+          const dId = layer?.design?.id;
+          if (dId) {
+            await tx.design.update({
+              where: { id: dId },
+              data: { salesCount: { increment: item.quantity } },
+            }).catch(() => {});
+          }
+        }
+      } else if (item.productVariantId) {
         const update = await tx.productVariant.updateMany({
           where: { id: item.productVariantId, stock: { gte: item.quantity } },
           data: { stock: { decrement: item.quantity } }

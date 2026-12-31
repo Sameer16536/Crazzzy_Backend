@@ -24,6 +24,8 @@ import orderRoutes from './routes/orderRoutes';
 import adminRoutes from './routes/adminRoutes';
 import userRoutes from './routes/userRoutes';
 import webhookRoutes from './routes/webhookRoutes';
+import builderRoutes from './routes/builderRoutes';
+import adminBuilderRoutes from './routes/adminBuilderRoutes';
 import { createOrder, verifyPayment, createOrderValidation, verifyPaymentValidation } from './controllers/orderController';
 import { authenticate } from './middlewares/authMiddleware';
 
@@ -44,7 +46,11 @@ const allowedOrigins = (process.env.ALLOWED_ORIGINS || '').split(',').map(o => o
 
 app.use(cors({
   origin(origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) {
-    if (!origin || allowedOrigins.includes(origin)) {
+    const isDevLocal =
+      process.env.NODE_ENV !== 'production' &&
+      origin &&
+      /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+)(:\d+)?$/.test(origin);
+    if (!origin || allowedOrigins.includes(origin) || isDevLocal) {
       callback(null, true);
     } else {
       console.warn(`[CORS] Blocked request from origin: ${origin}`);
@@ -53,7 +59,7 @@ app.use(cors({
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'x-guest-token'],
 }));
 
 // ── Webhook Route (MUST be before express.json body parser) ───────────────────
@@ -63,6 +69,7 @@ app.use(cors({
 app.use('/api/webhooks', express.raw({ type: 'application/json' }), webhookRoutes);
 
 // ── Body Parsers ──────────────────────────────────────────────────────────────
+app.use(['/api/builder', '/api/admin/builder', '/api/cart', '/api/orders'], express.json({ limit: '2mb' }));
 app.use(express.json({ limit: '10kb' }));
 app.use(express.urlencoded({ extended: true, limit: '10kb' }));
 
@@ -93,6 +100,7 @@ app.get('/api/health', (_req, res) => {
 import settingsRoutes from './routes/settingsRoutes';
 import cartRoutes from './routes/cartRoutes';
 import rateLimit from 'express-rate-limit';
+import { startUploadCleanupScheduler } from './services/builder/uploadCleanupService';
 
 
 // ── Rate Limiters ─────────────────────────────────────────────────────────────
@@ -115,6 +123,8 @@ app.use('/api/admin', adminRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/settings', settingsRoutes);
 app.use('/api/cart', cartRoutes);
+app.use('/api/builder', builderRoutes);
+app.use('/api/admin/builder', adminBuilderRoutes);
 
 // Razorpay specific aliases (Applying rate limiter here too)
 app.post('/api/create-order', orderLimiter, authenticate, createOrderValidation, createOrder);
@@ -129,6 +139,7 @@ const PORT = process.env.PORT || 3000;
 
 app.listen(PORT, () => {
   console.log(`[Crazzzy API] Running on port ${PORT} in ${process.env.NODE_ENV || 'development'} mode`);
+  startUploadCleanupScheduler();
 });
 
 export default app;

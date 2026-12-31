@@ -67,3 +67,28 @@ export function requireAdmin(req: Request, res: Response, next: NextFunction) {
   }
   next();
 }
+
+/**
+ * Attaches req.user if a valid Bearer JWT is present, otherwise proceeds as guest.
+ */
+export async function optionalAuthenticate(req: Request, _res: Response, next: NextFunction) {
+  const authHeader = req.headers['authorization'];
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return next();
+  }
+
+  const token = authHeader.split(' ')[1];
+  try {
+    const decoded = jwt.verify(token, process.env.JWT_SECRET as string) as JwtPayload;
+    const user = await prisma.user.findUnique({
+      where: { id: decoded.id },
+      select: { id: true, isBanned: true },
+    });
+    if (user && !user.isBanned) {
+      req.user = decoded;
+    }
+  } catch {
+    // Proceed as guest if token is invalid/expired
+  }
+  next();
+}
