@@ -2,6 +2,32 @@ import { Request, Response, NextFunction } from 'express';
 import { prisma } from '../config/db';
 import { createError } from '../middlewares/errorMiddleware';
 
+const CART_INCLUDE = {
+  items: {
+    orderBy: { id: 'asc' as const },
+    include: {
+      product: {
+        include: { category: true },
+      },
+      variant: true,
+      configuration: {
+        include: {
+          color: true,
+          size: true,
+          layers: {
+            orderBy: { zIndex: 'asc' as const },
+            include: {
+              design: { select: { id: true, title: true, code: true, assets: { take: 1 } } },
+              addon: { select: { id: true, name: true, addonType: true, previewUrl: true } },
+              customUpload: { select: { id: true, originalFilename: true, previewUrl: true } },
+            },
+          },
+        },
+      },
+    },
+  },
+};
+
 // Fetch the user's cart
 export async function getCart(req: Request, res: Response, next: NextFunction) {
   try {
@@ -10,16 +36,7 @@ export async function getCart(req: Request, res: Response, next: NextFunction) {
 
     const cart = await prisma.cart.findUnique({
       where: { userId },
-      include: {
-        items: {
-          include: {
-            product: {
-              include: { category: true }
-            },
-            variant: true,
-          }
-        }
-      }
+      include: CART_INCLUDE,
     });
 
     if (!cart) {
@@ -38,40 +55,74 @@ export async function mergeCart(req: Request, res: Response, next: NextFunction)
     const userId = req.user?.id;
     if (!userId) throw createError(401, 'Unauthorized');
 
-    const { items } = req.body; // Array of { productId, variantId, quantity }
+    const { items } = req.body; // Array of { productId, variantId, configurationId, quantity }
     if (!Array.isArray(items)) {
       throw createError(400, 'Items must be an array');
     }
 
-    // Upsert the cart
     let cart = await prisma.cart.findUnique({ where: { userId } });
     if (!cart) {
       cart = await prisma.cart.create({ data: { userId } });
     }
 
-    // Process each local item
     for (const localItem of items) {
-      const { productId, variantId, quantity } = localItem;
-      const parsedProductId = parseInt(productId as string, 10);
-      const parsedVariantId = variantId ? parseInt(variantId as string, 10) : null;
+      const parsedProductId = parseInt(localItem.productId as string, 10);
+      const parsedVariantId = localItem.variantId ? parseInt(localItem.variantId as string, 10) : null;
+      const configurationId = localItem.configurationId ? String(localItem.configurationId) : null;
+      const quantity = Math.max(1, parseInt(localItem.quantity as string, 10) || 1);
 
-      // Check if product exists
+      if (isNaN(parsedProductId)) continue;
+
       const product = await prisma.product.findUnique({ where: { id: parsedProductId } });
       if (!product || !product.isActive) continue;
+
+      if (configurationId) {
+        const cfg = await prisma.customerConfiguration.findUnique({ where: { id: configurationId } });
+        if (!cfg) continue;
+
+        // Claim guest configuration for the authenticated user
+        if (!cfg.userId) {
+          await prisma.customerConfiguration.update({
+            where: { id: configurationId },
+            data: { userId },
+          });
+        }
+
+        const existingCustom = await prisma.cartItem.findFirst({
+          where: { cartId: cart.id, configurationId },
+        });
+        if (existingCustom) {
+          await prisma.cartItem.update({
+            where: { id: existingCustom.id },
+            data: { quantity: Math.max(existingCustom.quantity, quantity) },
+          });
+        } else {
+          await prisma.cartItem.create({
+            data: {
+              cartId: cart.id,
+              productId: parsedProductId,
+              productVariantId: null,
+              configurationId,
+              quantity,
+            },
+          });
+        }
+        continue;
+      }
 
       const existingItem = await prisma.cartItem.findFirst({
         where: {
           cartId: cart.id,
           productId: parsedProductId,
           productVariantId: parsedVariantId,
-        }
+          configurationId: null,
+        },
       });
 
       if (existingItem) {
-        // Increase quantity or set to local quantity depending on strategy. Let's just use local quantity since the user just logged in with it.
         await prisma.cartItem.update({
           where: { id: existingItem.id },
-          data: { quantity: Math.max(existingItem.quantity, quantity) }
+          data: { quantity: Math.max(existingItem.quantity, quantity) },
         });
       } else {
         await prisma.cartItem.create({
@@ -79,25 +130,16 @@ export async function mergeCart(req: Request, res: Response, next: NextFunction)
             cartId: cart.id,
             productId: parsedProductId,
             productVariantId: parsedVariantId,
-            quantity: quantity,
-          }
+            configurationId: null,
+            quantity,
+          },
         });
       }
     }
 
-    // Fetch the updated cart
     const updatedCart = await prisma.cart.findUnique({
       where: { userId },
-      include: {
-        items: {
-          include: {
-            product: {
-              include: { category: true }
-            },
-            variant: true,
-          }
-        }
-      }
+      include: CART_INCLUDE,
     });
 
     res.json({ success: true, cart: updatedCart });
@@ -112,9 +154,10 @@ export async function updateCartItem(req: Request, res: Response, next: NextFunc
     const userId = req.user?.id;
     if (!userId) throw createError(401, 'Unauthorized');
 
-    const { productId, variantId, quantity } = req.body;
+    const { productId, variantId, configurationId, quantity } = req.body;
     const parsedProductId = parseInt(productId as string, 10);
     const parsedVariantId = variantId ? parseInt(variantId as string, 10) : null;
+    const parsedConfigId = configurationId ? String(configurationId) : null;
     const parsedQuantity = parseInt(quantity as string, 10);
 
     if (isNaN(parsedProductId) || isNaN(parsedQuantity)) {
@@ -127,33 +170,35 @@ export async function updateCartItem(req: Request, res: Response, next: NextFunc
     }
 
     const existingItem = await prisma.cartItem.findFirst({
-      where: {
-        cartId: cart.id,
-        productId: parsedProductId,
-        productVariantId: parsedVariantId,
-      }
+      where: parsedConfigId
+        ? { cartId: cart.id, configurationId: parsedConfigId }
+        : {
+            cartId: cart.id,
+            productId: parsedProductId,
+            productVariantId: parsedVariantId,
+            configurationId: null,
+          },
     });
 
     if (parsedQuantity <= 0) {
       if (existingItem) {
         await prisma.cartItem.delete({ where: { id: existingItem.id } });
       }
+    } else if (existingItem) {
+      await prisma.cartItem.update({
+        where: { id: existingItem.id },
+        data: { quantity: parsedQuantity },
+      });
     } else {
-      if (existingItem) {
-        await prisma.cartItem.update({
-          where: { id: existingItem.id },
-          data: { quantity: parsedQuantity }
-        });
-      } else {
-        await prisma.cartItem.create({
-          data: {
-            cartId: cart.id,
-            productId: parsedProductId,
-            productVariantId: parsedVariantId,
-            quantity: parsedQuantity,
-          }
-        });
-      }
+      await prisma.cartItem.create({
+        data: {
+          cartId: cart.id,
+          productId: parsedProductId,
+          productVariantId: parsedConfigId ? null : parsedVariantId,
+          configurationId: parsedConfigId,
+          quantity: parsedQuantity,
+        },
+      });
     }
 
     res.json({ success: true });
@@ -193,16 +238,14 @@ export async function syncCart(req: Request, res: Response, next: NextFunction) 
       cart = await prisma.cart.create({ data: { userId } });
     }
 
-    // 1. Wipe existing items
     await prisma.cartItem.deleteMany({ where: { cartId: cart.id } });
 
-    // 2. Insert new items
-    // -- FIX: Batch-fetch active products in one query to avoid N+1 round-trips
     const parsedItems = items
       .map((localItem: any) => ({
         productId: parseInt(localItem.productId as string, 10),
         variantId: localItem.variantId ? parseInt(localItem.variantId as string, 10) : null,
-        quantity: Math.max(1, localItem.quantity),
+        configurationId: localItem.configurationId ? String(localItem.configurationId) : null,
+        quantity: Math.max(1, localItem.quantity || 1),
       }))
       .filter((i: any) => !isNaN(i.productId));
 
@@ -212,12 +255,23 @@ export async function syncCart(req: Request, res: Response, next: NextFunction) 
     });
     const activeProductIds = new Set(activeProducts.map((p: any) => p.id));
 
+    const configIds = parsedItems.map((i) => i.configurationId).filter((id): id is string => Boolean(id));
+    const validConfigs = configIds.length
+      ? await prisma.customerConfiguration.findMany({
+          where: { id: { in: configIds } },
+          select: { id: true },
+        })
+      : [];
+    const validConfigIds = new Set(validConfigs.map((c) => c.id));
+
     const cartItemsToCreate = parsedItems
-      .filter((i: any) => activeProductIds.has(i.productId))
-      .map((i: any) => ({
-        cartId: cart.id,
+      .filter((i) => activeProductIds.has(i.productId))
+      .filter((i) => !i.configurationId || validConfigIds.has(i.configurationId))
+      .map((i) => ({
+        cartId: cart!.id,
         productId: i.productId,
-        productVariantId: i.variantId,
+        productVariantId: i.configurationId ? null : i.variantId,
+        configurationId: i.configurationId,
         quantity: i.quantity,
       }));
 

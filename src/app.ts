@@ -24,6 +24,8 @@ import orderRoutes from './routes/orderRoutes';
 import adminRoutes from './routes/adminRoutes';
 import userRoutes from './routes/userRoutes';
 import webhookRoutes from './routes/webhookRoutes';
+import builderRoutes from './routes/builderRoutes';
+import adminBuilderRoutes from './routes/adminBuilderRoutes';
 import { createOrder, verifyPayment, createOrderValidation, verifyPaymentValidation } from './controllers/orderController';
 import { authenticate } from './middlewares/authMiddleware';
 
@@ -63,6 +65,7 @@ app.use(cors({
 app.use('/api/webhooks', express.raw({ type: 'application/json' }), webhookRoutes);
 
 // ── Body Parsers ──────────────────────────────────────────────────────────────
+app.use(['/api/builder', '/api/admin/builder', '/api/cart', '/api/orders'], express.json({ limit: '2mb' }));
 app.use(express.json({ limit: '10kb' }));
 app.use(express.urlencoded({ extended: true, limit: '10kb' }));
 
@@ -115,6 +118,8 @@ app.use('/api/admin', adminRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/settings', settingsRoutes);
 app.use('/api/cart', cartRoutes);
+app.use('/api/builder', builderRoutes);
+app.use('/api/admin/builder', adminBuilderRoutes);
 
 // Razorpay specific aliases (Applying rate limiter here too)
 app.post('/api/create-order', orderLimiter, authenticate, createOrderValidation, createOrder);

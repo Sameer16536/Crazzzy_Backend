@@ -81,7 +81,7 @@ export async function updateOrderStatus(req: Request, res: Response, next: NextF
 
     const order = await prisma.order.findUnique({ 
       where: { id: orderId },
-      include: { items: true } 
+      include: { items: { include: { configurationSnapshot: true } } } 
     });
     if (!order) throw createError(404, 'Order not found');
 
@@ -116,18 +116,25 @@ export async function updateOrderStatus(req: Request, res: Response, next: NextF
           data: { status: OrderStatus.CANCELLED }
         });
 
-        // Restore stock
-        for (const item of order.items) {
-          if (item.productVariantId) {
-            await tx.productVariant.update({
-              where: { id: item.productVariantId },
-              data: { stock: { increment: item.quantity } }
-            });
-          } else {
-            await tx.product.update({
-              where: { id: item.productId },
-              data: { stock: { increment: item.quantity } }
-            });
+        // Restore stock if order was paid
+        if (order.status === OrderStatus.PAID) {
+          for (const item of order.items) {
+            if (item.configurationSnapshotId && item.configurationSnapshot?.builderVariantId) {
+              await tx.builderProductVariant.update({
+                where: { id: item.configurationSnapshot.builderVariantId },
+                data: { stock: { increment: item.quantity } },
+              });
+            } else if (item.productVariantId) {
+              await tx.productVariant.update({
+                where: { id: item.productVariantId },
+                data: { stock: { increment: item.quantity } }
+              });
+            } else {
+              await tx.product.update({
+                where: { id: item.productId },
+                data: { stock: { increment: item.quantity } }
+              });
+            }
           }
         }
       });

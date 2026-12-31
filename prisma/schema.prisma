@@ -145,6 +145,14 @@ model Product {
   cartItems    CartItem[]
   productOffer ProductOffer?
 
+  // Custom T-Shirt Builder extensions
+  isCustomizable  Boolean                 @default(false) @map("is_customizable")
+  builderConfig   BuilderConfig?
+  builderMockups  BuilderProductMockup[]
+  builderVariants BuilderProductVariant[]
+  printZones      PrintZone[]
+  configurations  CustomerConfiguration[]
+
   @@map("products")
 }
 
@@ -217,16 +225,18 @@ model Order {
 }
 
 model OrderItem {
-  id               Int     @id @default(autoincrement())
-  orderId          Int     @map("order_id")
-  productId        Int     @map("product_id")
-  productVariantId Int?    @map("product_variant_id")
-  quantity         Int
-  price            Decimal @db.Decimal(10, 2)
+  id                      Int     @id @default(autoincrement())
+  orderId                 Int     @map("order_id")
+  productId               Int     @map("product_id")
+  productVariantId        Int?    @map("product_variant_id")
+  configurationSnapshotId Int?    @map("configuration_snapshot_id")
+  quantity                Int
+  price                   Decimal @db.Decimal(10, 2)
 
-  order   Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  product Product         @relation(fields: [productId], references: [id])
-  variant ProductVariant? @relation(fields: [productVariantId], references: [id])
+  order                 Order                  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product               Product                @relation(fields: [productId], references: [id])
+  variant               ProductVariant?        @relation(fields: [productVariantId], references: [id])
+  configurationSnapshot ConfigurationSnapshot? @relation(fields: [configurationSnapshotId], references: [id], onDelete: SetNull)
 
   @@map("order_items")
 }
@@ -318,17 +328,20 @@ model Cart {
 }
 
 model CartItem {
-  id               Int      @id @default(autoincrement())
-  cartId           Int      @map("cart_id")
-  productId        Int      @map("product_id")
-  productVariantId Int?     @map("product_variant_id")
-  quantity         Int      @default(1)
-  
-  cart             Cart            @relation(fields: [cartId], references: [id], onDelete: Cascade)
-  product          Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
-  variant          ProductVariant? @relation(fields: [productVariantId], references: [id], onDelete: Cascade)
+  id               Int     @id @default(autoincrement())
+  cartId           Int     @map("cart_id")
+  productId        Int     @map("product_id")
+  productVariantId Int?    @map("product_variant_id")
+  configurationId  String? @map("configuration_id") @db.Uuid
+  quantity         Int     @default(1)
 
-  @@unique([cartId, productId, productVariantId])
+  cart          Cart                   @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  product       Product                @relation(fields: [productId], references: [id], onDelete: Cascade)
+  variant       ProductVariant?        @relation(fields: [productVariantId], references: [id], onDelete: Cascade)
+  configuration CustomerConfiguration? @relation(fields: [configurationId], references: [id], onDelete: SetNull)
+
+  @@unique([cartId, configurationId])
+  @@index([cartId, productId, productVariantId])
   @@map("cart_items")
 }
 
@@ -348,4 +361,435 @@ model SpotlightSection {
   updatedAt       DateTime  @updatedAt @map("updated_at")
 
   @@map("spotlight_sections")
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// CUSTOM T-SHIRT BUILDER SCHEMA
+// ═══════════════════════════════════════════════════════════════════════════════
+
+model BuilderColor {
+  id           Int      @id @default(autoincrement())
+  name         String   @db.VarChar(80)
+  slug         String   @unique @db.VarChar(80)
+  hexCode      String   @map("hex_code") @db.VarChar(16)
+  displayOrder Int      @default(0) @map("display_order")
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  mockups        BuilderProductMockup[]
+  variants       BuilderProductVariant[]
+  configurations CustomerConfiguration[]
+
+  @@map("builder_colors")
+}
+
+model BuilderSize {
+  id           Int      @id @default(autoincrement())
+  name         String   @db.VarChar(50)
+  code         String   @unique @db.VarChar(30)
+  measurements Json?
+  displayOrder Int      @default(0) @map("display_order")
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  variants       BuilderProductVariant[]
+  printZones     PrintZone[]
+  configurations CustomerConfiguration[]
+
+  @@map("builder_sizes")
+}
+
+model BuilderProductMockup {
+  id        Int      @id @default(autoincrement())
+  productId Int      @map("product_id")
+  colorId   Int      @map("color_id")
+  side      String   @db.VarChar(40) // FRONT, BACK, LEFT_SLEEVE, RIGHT_SLEEVE
+  imageUrl  String   @map("image_url") @db.VarChar(500)
+  publicId  String?  @map("public_id") @db.VarChar(255)
+  widthPx   Int?     @map("width_px")
+  heightPx  Int?     @map("height_px")
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  product Product      @relation(fields: [productId], references: [id], onDelete: Cascade)
+  color   BuilderColor @relation(fields: [colorId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, colorId, side])
+  @@map("builder_product_mockups")
+}
+
+model BuilderProductVariant {
+  id              Int      @id @default(autoincrement())
+  productId       Int      @map("product_id")
+  colorId         Int      @map("color_id")
+  sizeId          Int      @map("size_id")
+  sku             String   @unique @db.VarChar(80)
+  additionalPrice Decimal  @default(0) @map("additional_price") @db.Decimal(10, 2)
+  stock           Int      @default(0)
+  isActive        Boolean  @default(true) @map("is_active")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  product        Product                 @relation(fields: [productId], references: [id], onDelete: Cascade)
+  color          BuilderColor            @relation(fields: [colorId], references: [id], onDelete: Cascade)
+  size           BuilderSize             @relation(fields: [sizeId], references: [id], onDelete: Cascade)
+  configurations CustomerConfiguration[]
+
+  @@unique([productId, colorId, sizeId])
+  @@map("builder_product_variants")
+}
+
+model PrintZone {
+  id                    Int      @id @default(autoincrement())
+  productId             Int?     @map("product_id")
+  sizeId                Int?     @map("size_id")
+  placementKey          String   @map("placement_key") @db.VarChar(50)
+  name                  String   @db.VarChar(100)
+  placementType         String   @default("BOTH") @map("placement_type") @db.VarChar(30) // MAIN, ADDON, BOTH
+  side                  String   @db.VarChar(30) // FRONT, BACK, LEFT_SLEEVE, RIGHT_SLEEVE
+  normX                 Decimal  @map("norm_x") @db.Decimal(6, 4)
+  normY                 Decimal  @map("norm_y") @db.Decimal(6, 4)
+  normWidth             Decimal  @map("norm_width") @db.Decimal(6, 4)
+  normHeight            Decimal  @map("norm_height") @db.Decimal(6, 4)
+  maxWidthInches        Decimal  @map("max_width_inches") @db.Decimal(6, 2)
+  maxHeightInches       Decimal  @map("max_height_inches") @db.Decimal(6, 2)
+  preferredWidthInches  Decimal? @map("preferred_width_inches") @db.Decimal(6, 2)
+  preferredHeightInches Decimal? @map("preferred_height_inches") @db.Decimal(6, 2)
+  alignment             String   @default("CENTER") @db.VarChar(20)
+  defaultRotation       Decimal  @default(0) @map("default_rotation") @db.Decimal(6, 2)
+  displayOrder          Int      @default(0) @map("display_order")
+  isActive              Boolean  @default(true) @map("is_active")
+  createdAt             DateTime @default(now()) @map("created_at")
+  updatedAt             DateTime @updatedAt @map("updated_at")
+
+  product Product?     @relation(fields: [productId], references: [id], onDelete: Cascade)
+  size    BuilderSize? @relation(fields: [sizeId], references: [id], onDelete: Cascade)
+
+  @@index([placementKey, productId, sizeId])
+  @@map("print_zones")
+}
+
+model BuilderConfig {
+  id                    Int      @id @default(autoincrement())
+  productId             Int?     @unique @map("product_id")
+  mainDesignEnabled     Boolean  @default(true) @map("main_design_enabled")
+  maxTotalLayers        Int      @default(4) @map("max_total_layers")
+  maxFrontLayers        Int      @default(2) @map("max_front_layers")
+  maxBackLayers         Int      @default(2) @map("max_back_layers")
+  allowedSides          String[] @default(["FRONT", "BACK"]) @map("allowed_sides")
+  allowedPlacements     String[] @default(["front_centre", "back_centre"]) @map("allowed_placements")
+  allowDuplicateDesign  Boolean  @default(false) @map("allow_duplicate_design")
+  allowOverlap          Boolean  @default(false) @map("allow_overlap")
+  allowSameZoneMultiple Boolean  @default(false) @map("allow_same_zone_multiple")
+  customUploadEnabled   Boolean  @default(true) @map("custom_upload_enabled")
+  customUploadPrice     Decimal  @default(149) @map("custom_upload_price") @db.Decimal(10, 2)
+  addonsEnabled         Boolean  @default(true) @map("addons_enabled")
+  maxUploadSizeMb       Int      @default(25) @map("max_upload_size_mb")
+  minDpiWarning         Int      @default(150) @map("min_dpi_warning")
+  minDpiBlock           Int      @default(72) @map("min_dpi_block")
+  maxPixelWidth         Int      @default(12000) @map("max_pixel_width")
+  maxPixelHeight        Int      @default(12000) @map("max_pixel_height")
+  allowedUploadMimes    String[] @default(["image/png", "image/jpeg"]) @map("allowed_upload_mimes")
+  frontPlacementFee     Decimal  @default(0) @map("front_placement_fee") @db.Decimal(10, 2)
+  backPlacementFee      Decimal  @default(0) @map("back_placement_fee") @db.Decimal(10, 2)
+  twoSidePrintFee       Decimal  @default(100) @map("two_side_print_fee") @db.Decimal(10, 2)
+  disclaimerEmail       String   @default("support@crazzzy.in") @map("disclaimer_email") @db.VarChar(255)
+  disclaimerPhone       String   @default("+91-0000000000") @map("disclaimer_phone") @db.VarChar(40)
+  rankingWindowDays     Int      @default(30) @map("ranking_window_days")
+  sizeChartData         Json?    @map("size_chart_data")
+  isActive              Boolean  @default(true) @map("is_active")
+  createdAt             DateTime @default(now()) @map("created_at")
+  updatedAt             DateTime @updatedAt @map("updated_at")
+
+  product Product? @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@map("builder_configs")
+}
+
+model DesignCategory {
+  id                  Int      @id @default(autoincrement())
+  name                String   @db.VarChar(120)
+  slug                String   @unique @db.VarChar(140)
+  description         String?  @db.Text
+  thumbnailUrl        String?  @map("thumbnail_url") @db.VarChar(500)
+  thumbnailPublicId   String?  @map("thumbnail_public_id") @db.VarChar(255)
+  parentId            Int?     @map("parent_id")
+  displayOrder        Int      @default(0) @map("display_order")
+  isActive            Boolean  @default(true) @map("is_active")
+  isArchived          Boolean  @default(false) @map("is_archived")
+  recommendedAddonIds Int[]    @default([]) @map("recommended_addon_ids")
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+
+  parent      DesignCategory?     @relation("DesignCategoryTree", fields: [parentId], references: [id])
+  children    DesignCategory[]    @relation("DesignCategoryTree")
+  designs     DesignCategoryMap[]
+  defaultTags DesignTag[]         @relation("DesignCategoryDefaultTags")
+
+  @@index([parentId, displayOrder])
+  @@map("design_categories")
+}
+
+model DesignTag {
+  id        Int      @id @default(autoincrement())
+  name      String   @unique @db.VarChar(80)
+  slug      String   @unique @db.VarChar(100)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  designs    DesignTagMap[]
+  categories DesignCategory[] @relation("DesignCategoryDefaultTags")
+
+  @@map("design_tags")
+}
+
+model Design {
+  id              Int      @id @default(autoincrement())
+  code            String   @unique @db.VarChar(60)
+  title           String   @db.VarChar(255)
+  slug            String   @unique @db.VarChar(255)
+  description     String?  @db.Text
+  pricingMode     String   @default("FIXED") @map("pricing_mode") @db.VarChar(20) // INCLUDED, FREE, FIXED
+  extraPrice      Decimal  @default(0) @map("extra_price") @db.Decimal(10, 2)
+  isTrending      Boolean  @default(false) @map("is_trending")
+  isBestSeller    Boolean  @default(false) @map("is_best_seller")
+  isNewArrival    Boolean  @default(false) @map("is_new_arrival")
+  isFeatured      Boolean  @default(false) @map("is_featured")
+  isRecommended   Boolean  @default(false) @map("is_recommended")
+  manualPriority  Int      @default(0) @map("manual_priority")
+  trendingScore   Float    @default(0) @map("trending_score")
+  bestSellerScore Float    @default(0) @map("best_seller_score")
+  salesCount      Int      @default(0) @map("sales_count")
+  viewCount       Int      @default(0) @map("view_count")
+  version         Int      @default(1)
+  isActive        Boolean  @default(true) @map("is_active")
+  isArchived      Boolean  @default(false) @map("is_archived")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  assets        DesignAsset[]
+  categories    DesignCategoryMap[]
+  tags          DesignTagMap[]
+  compatibility DesignCompatibility?
+  layers        CustomerConfigurationLayer[]
+
+  @@index([isActive, isArchived, manualPriority])
+  @@map("designs")
+}
+
+model DesignAsset {
+  id                      Int      @id @default(autoincrement())
+  designId                Int      @map("design_id")
+  variantRole             String   @default("DEFAULT") @map("variant_role") @db.VarChar(30)
+  previewUrl              String   @map("preview_url") @db.VarChar(500)
+  previewPublicId         String?  @map("preview_public_id") @db.VarChar(255)
+  thumbnailUrl            String?  @map("thumbnail_url") @db.VarChar(500)
+  productionStorageDriver String   @default("local") @map("production_storage_driver") @db.VarChar(30)
+  productionStorageKey    String?  @map("production_storage_key") @db.VarChar(500)
+  sourceFilename          String?  @map("source_filename") @db.VarChar(255)
+  sourceFolder            String?  @map("source_folder") @db.VarChar(255)
+  widthPx                 Int?     @map("width_px")
+  heightPx                Int?     @map("height_px")
+  fileSizeBytes           Int?     @map("file_size_bytes")
+  hasTransparency         Boolean  @default(true) @map("has_transparency")
+  dominantTone            String?  @map("dominant_tone") @db.VarChar(20)
+  sha256                  String?  @db.VarChar(64)
+  createdAt               DateTime @default(now()) @map("created_at")
+
+  design Design @relation(fields: [designId], references: [id], onDelete: Cascade)
+
+  @@map("design_assets")
+}
+
+model DesignCategoryMap {
+  designId   Int @map("design_id")
+  categoryId Int @map("category_id")
+
+  design   Design         @relation(fields: [designId], references: [id], onDelete: Cascade)
+  category DesignCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@id([designId, categoryId])
+  @@map("design_category_maps")
+}
+
+model DesignTagMap {
+  designId Int @map("design_id")
+  tagId    Int @map("tag_id")
+
+  design Design    @relation(fields: [designId], references: [id], onDelete: Cascade)
+  tag    DesignTag @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([designId, tagId])
+  @@map("design_tag_maps")
+}
+
+model DesignCompatibility {
+  id                Int      @id @default(autoincrement())
+  designId          Int      @unique @map("design_id")
+  allowedSides      String[] @default(["FRONT", "BACK"]) @map("allowed_sides")
+  allowedPlacements String[] @default(["front_centre", "back_centre"]) @map("allowed_placements")
+  allowedColorIds   Int[]    @default([]) @map("allowed_color_ids")
+  allowedSizeIds    Int[]    @default([]) @map("allowed_size_ids")
+  allowedProductIds Int[]    @default([]) @map("allowed_product_ids")
+
+  design Design @relation(fields: [designId], references: [id], onDelete: Cascade)
+
+  @@map("design_compatibilities")
+}
+
+model Addon {
+  id                      Int      @id @default(autoincrement())
+  code                    String   @unique @db.VarChar(60)
+  name                    String   @db.VarChar(150)
+  addonType               String   @map("addon_type") @db.VarChar(50) // SLEEVE_PRINT, LOGO, BACK_NECK, HEM, etc.
+  description             String?  @db.Text
+  price                   Decimal  @db.Decimal(10, 2)
+  defaultPlacementKey     String   @map("default_placement_key") @db.VarChar(50)
+  previewUrl              String?  @map("preview_url") @db.VarChar(500)
+  previewPublicId         String?  @map("preview_public_id") @db.VarChar(255)
+  productionStorageDriver String   @default("local") @map("production_storage_driver") @db.VarChar(30)
+  productionStorageKey    String?  @map("production_storage_key") @db.VarChar(500)
+  widthPx                 Int?     @map("width_px")
+  heightPx                Int?     @map("height_px")
+  displayOrder            Int      @default(0) @map("display_order")
+  isActive                Boolean  @default(true) @map("is_active")
+  createdAt               DateTime @default(now()) @map("created_at")
+  updatedAt               DateTime @updatedAt @map("updated_at")
+
+  rules  AddonRule[]
+  layers CustomerConfigurationLayer[]
+
+  @@map("addons")
+}
+
+model AddonRule {
+  id                    Int      @id @default(autoincrement())
+  addonId               Int      @map("addon_id")
+  compatibleCategoryIds Int[]    @default([]) @map("compatible_category_ids")
+  compatibleDesignIds   Int[]    @default([]) @map("compatible_design_ids")
+  compatibleProductIds  Int[]    @default([]) @map("compatible_product_ids")
+  compatibleColorIds    Int[]    @default([]) @map("compatible_color_ids")
+  compatibleSizeIds     Int[]    @default([]) @map("compatible_size_ids")
+  compatiblePlacements  String[] @default([]) @map("compatible_placements")
+  priority              Int      @default(0)
+  isActive              Boolean  @default(true) @map("is_active")
+
+  addon Addon @relation(fields: [addonId], references: [id], onDelete: Cascade)
+
+  @@map("addon_rules")
+}
+
+model CustomUpload {
+  id                      String   @id @default(uuid()) @db.Uuid
+  userId                  Int?     @map("user_id")
+  guestToken              String?  @map("guest_token") @db.VarChar(100)
+  originalFilename        String   @map("original_filename") @db.VarChar(255)
+  mimeType                String   @map("mime_type") @db.VarChar(60)
+  fileSizeBytes           Int      @map("file_size_bytes")
+  widthPx                 Int      @map("width_px")
+  heightPx                Int      @map("height_px")
+  dpiX                    Int?     @map("dpi_x")
+  dpiY                    Int?     @map("dpi_y")
+  hasTransparency         Boolean  @default(false) @map("has_transparency")
+  hasWhiteBackground      Boolean  @default(false) @map("has_white_background")
+  excessivePadding        Boolean  @default(false) @map("excessive_padding")
+  dominantTone            String?  @map("dominant_tone") @db.VarChar(20)
+  sha256                  String   @db.VarChar(64)
+  previewUrl              String   @map("preview_url") @db.VarChar(500)
+  previewPublicId         String?  @map("preview_public_id") @db.VarChar(255)
+  productionStorageDriver String   @map("production_storage_driver") @db.VarChar(30)
+  productionStorageKey    String   @map("production_storage_key") @db.VarChar(500)
+  validationWarnings      Json?    @map("validation_warnings")
+  status                  String   @default("ACTIVE") @db.VarChar(30)
+  createdAt               DateTime @default(now()) @map("created_at")
+
+  layers CustomerConfigurationLayer[]
+
+  @@index([userId, status])
+  @@index([guestToken, status])
+  @@index([sha256])
+  @@map("custom_uploads")
+}
+
+model CustomerConfiguration {
+  id                   String    @id @default(uuid()) @db.Uuid
+  userId               Int?      @map("user_id")
+  guestToken           String?   @map("guest_token") @db.VarChar(100)
+  productId            Int       @map("product_id")
+  colorId              Int       @map("color_id")
+  sizeId               Int       @map("size_id")
+  builderVariantId     Int?      @map("builder_variant_id")
+  disclaimerAccepted   Boolean   @default(false) @map("disclaimer_accepted")
+  disclaimerAcceptedAt DateTime? @map("disclaimer_accepted_at")
+  frontPreviewUrl      String?   @map("front_preview_url") @db.VarChar(500)
+  backPreviewUrl       String?   @map("back_preview_url") @db.VarChar(500)
+  computedUnitPrice    Decimal   @map("computed_unit_price") @db.Decimal(10, 2)
+  pricingBreakdown     Json      @map("pricing_breakdown")
+  status               String    @default("DRAFT") @db.VarChar(30)
+  createdAt            DateTime  @default(now()) @map("created_at")
+  updatedAt            DateTime  @updatedAt @map("updated_at")
+
+  product        Product                      @relation(fields: [productId], references: [id])
+  color          BuilderColor                 @relation(fields: [colorId], references: [id])
+  size           BuilderSize                  @relation(fields: [sizeId], references: [id])
+  builderVariant BuilderProductVariant?       @relation(fields: [builderVariantId], references: [id])
+  layers         CustomerConfigurationLayer[]
+  cartItems      CartItem[]
+
+  @@index([userId, status])
+  @@index([guestToken, status])
+  @@map("customer_configurations")
+}
+
+model CustomerConfigurationLayer {
+  id                   Int      @id @default(autoincrement())
+  configurationId      String   @map("configuration_id") @db.Uuid
+  layerType            String   @map("layer_type") @db.VarChar(30) // DESIGN, ADDON, CUSTOM_UPLOAD
+  designId             Int?     @map("design_id")
+  addonId              Int?     @map("addon_id")
+  customUploadId       String?  @map("custom_upload_id") @db.Uuid
+  placementKey         String   @map("placement_key") @db.VarChar(50)
+  side                 String   @db.VarChar(30)
+  normX                Decimal  @map("norm_x") @db.Decimal(6, 4)
+  normY                Decimal  @map("norm_y") @db.Decimal(6, 4)
+  normWidth            Decimal  @map("norm_width") @db.Decimal(6, 4)
+  normHeight           Decimal  @map("norm_height") @db.Decimal(6, 4)
+  rotationDeg          Decimal  @default(0) @map("rotation_deg") @db.Decimal(6, 2)
+  physicalWidthInches  Decimal? @map("physical_width_inches") @db.Decimal(6, 2)
+  physicalHeightInches Decimal? @map("physical_height_inches") @db.Decimal(6, 2)
+  zIndex               Int      @default(0) @map("z_index")
+  metadata             Json?
+
+  configuration CustomerConfiguration @relation(fields: [configurationId], references: [id], onDelete: Cascade)
+  design        Design?               @relation(fields: [designId], references: [id], onDelete: SetNull)
+  addon         Addon?                @relation(fields: [addonId], references: [id], onDelete: SetNull)
+  customUpload  CustomUpload?         @relation(fields: [customUploadId], references: [id], onDelete: SetNull)
+
+  @@map("customer_configuration_layers")
+}
+
+model ConfigurationSnapshot {
+  id                    Int       @id @default(autoincrement())
+  sourceConfigurationId String?   @map("source_configuration_id") @db.Uuid
+  productId             Int       @map("product_id")
+  productTitle          String    @map("product_title") @db.VarChar(255)
+  builderVariantId      Int?      @map("builder_variant_id")
+  colorId               Int       @map("color_id")
+  colorName             String    @map("color_name") @db.VarChar(80)
+  colorHex              String    @map("color_hex") @db.VarChar(16)
+  sizeId                Int       @map("size_id")
+  sizeName              String    @map("size_name") @db.VarChar(50)
+  disclaimerAccepted    Boolean   @default(false) @map("disclaimer_accepted")
+  disclaimerAcceptedAt  DateTime? @map("disclaimer_accepted_at")
+  snapshotData          Json      @map("snapshot_data")
+  productionFlagged     Boolean   @default(false) @map("production_flagged")
+  productionFlagReason  String?   @map("production_flag_reason") @db.Text
+  customerApprovedAt    DateTime? @map("customer_approved_at")
+  createdAt             DateTime  @default(now()) @map("created_at")
+
+  orderItems OrderItem[]
+
+  @@map("configuration_snapshots")
 }
