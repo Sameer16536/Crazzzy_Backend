@@ -194,6 +194,10 @@ export async function validateBuilderConfiguration(input: ConfigurationValidatio
   const frontMainCount = mainLayers.filter((l) => l.side === 'FRONT').length;
   const backMainCount = mainLayers.filter((l) => l.side === 'BACK').length;
 
+  if (config.mainDesignEnabled && mainLayers.length === 0) {
+    throw createError(400, 'Please select at least one Front or Back design (or upload custom artwork) before adding to cart.');
+  }
+
   if (frontMainCount > config.maxFrontLayers) {
     throw createError(400, `Maximum ${config.maxFrontLayers} front design(s) allowed.`);
   }
