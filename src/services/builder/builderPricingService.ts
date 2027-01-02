@@ -79,7 +79,7 @@ export async function calculateBuilderQuote(input: ConfigurationValidationInput)
             normalizedLayers.some((x) => x.addonId === addon.id && x.placementKey === 'left_sleeve') &&
             normalizedLayers.some((x) => x.addonId === addon.id && x.placementKey === 'right_sleeve');
           breakdown.push({
-            label: `Add-on: ${addon.name} (${hasBoth ? 'Both Sleeves' : layer.placementKey.replace('_', ' ')})`,
+            label: `Add-on: ${addon.name} (${hasBoth ? 'Sleeves' : layer.placementKey.replace('_', ' ')})`,
             type: 'ADDON',
             amount: price,
           });
