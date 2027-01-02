@@ -94,14 +94,35 @@ export async function calculateBuilderQuote(input: ConfigurationValidationInput)
         }
       }
     } else if (layer.layerType === 'CUSTOM_UPLOAD' && layer.customUploadId) {
-      usedMainSides.add(layer.side);
       const upload = uploadMap.get(layer.customUploadId);
-      const price = Number(config.customUploadPrice);
-      customUploadsTotal += price;
+      if (layer.placementKey === 'left_chest') {
+        const logoPrice = Number((config as any).customLogoUploadPrice ?? 70);
+        addonsTotal += logoPrice;
+        breakdown.push({
+          label: `Custom Chest Logo: ${upload?.originalFilename || 'Logo'}`,
+          type: 'ADDON',
+          amount: logoPrice,
+        });
+      } else {
+        usedMainSides.add(layer.side);
+        const price = Number(config.customUploadPrice);
+        customUploadsTotal += price;
+        breakdown.push({
+          label: `Custom Upload (${layer.side.toLowerCase()}): ${upload?.originalFilename || 'Artwork'}`,
+          type: 'CUSTOM_UPLOAD',
+          amount: price,
+        });
+      }
+    } else if (layer.layerType === 'CUSTOM_TEXT') {
+      if (layer.placementKey !== 'left_chest') {
+        usedMainSides.add(layer.side);
+      }
+      const textFee = Number((config as any).customTextPrice ?? 49);
+      designsTotal += textFee;
       breakdown.push({
-        label: `Custom Upload: ${upload?.originalFilename || 'Artwork'}`,
-        type: 'CUSTOM_UPLOAD',
-        amount: price,
+        label: `${layer.resolvedTitle} (${layer.placementKey === 'left_chest' ? 'Left Chest' : layer.side.toLowerCase()})`,
+        type: 'DESIGN',
+        amount: textFee,
       });
     }
   }

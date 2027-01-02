@@ -1442,6 +1442,10 @@ export async function upsertAdminBuilderConfig(req: Request, res: Response, next
           ? req.body.customUploadEnabled !== false
           : (existing?.customUploadEnabled ?? true),
       customUploadPrice: Number(req.body.customUploadPrice ?? existing?.customUploadPrice ?? 0),
+      customLogoUploadPrice: Number(
+        req.body.customLogoUploadPrice ?? (existing as any)?.customLogoUploadPrice ?? 70
+      ),
+      customTextPrice: Number(req.body.customTextPrice ?? (existing as any)?.customTextPrice ?? 49),
       addonsEnabled:
         req.body.addonsEnabled !== undefined
           ? req.body.addonsEnabled !== false
@@ -1458,7 +1462,7 @@ export async function upsertAdminBuilderConfig(req: Request, res: Response, next
       backPlacementFee: Number(req.body.backPlacementFee ?? existing?.backPlacementFee ?? 0),
       twoSidePrintFee: Number(req.body.twoSidePrintFee ?? (existing as any)?.twoSidePrintFee ?? 100),
       disclaimerEmail: String(req.body.disclaimerEmail ?? existing?.disclaimerEmail ?? 'support@crazzzy.in'),
-      disclaimerPhone: String(req.body.disclaimerPhone ?? existing?.disclaimerPhone ?? '+91-9876543210'),
+      disclaimerPhone: String(req.body.disclaimerPhone ?? existing?.disclaimerPhone ?? '+91-9987355267'),
       rankingWindowDays: Number(req.body.rankingWindowDays ?? existing?.rankingWindowDays ?? 30),
       sizeChartData: req.body.sizeChartData ?? (existing?.sizeChartData as any) ?? undefined,
       isActive:
@@ -1479,6 +1483,8 @@ export async function upsertAdminBuilderConfig(req: Request, res: Response, next
           twoSidePrintFee: data.twoSidePrintFee,
           customUploadEnabled: data.customUploadEnabled,
           customUploadPrice: data.customUploadPrice,
+          customLogoUploadPrice: data.customLogoUploadPrice,
+          customTextPrice: data.customTextPrice,
           addonsEnabled: data.addonsEnabled,
           maxUploadSizeMb: data.maxUploadSizeMb,
           disclaimerEmail: data.disclaimerEmail,

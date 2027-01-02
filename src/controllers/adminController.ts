@@ -56,7 +56,16 @@ export async function listAllOrders(req: Request, res: Response, next: NextFunct
     const [orders, total] = await Promise.all([
       prisma.order.findMany({
         where, skip, take: limit,
-        include: { user: { select: { name: true, email: true } } },
+        include: {
+          user: { select: { name: true, email: true } },
+          items: {
+            include: {
+              product: { select: { id: true, title: true, imageUrl: true } },
+              variant: { select: { variantName: true } },
+              configurationSnapshot: true,
+            },
+          },
+        },
         orderBy: { createdAt: 'desc' }
       }),
       prisma.order.count({ where })

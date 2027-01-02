@@ -71,6 +71,8 @@ export async function getBuilderBootstrap(req: Request, res: Response, next: Nex
         ? {
             ...p.builderConfig,
             customUploadPrice: Number(p.builderConfig.customUploadPrice),
+            customLogoUploadPrice: Number((p.builderConfig as any).customLogoUploadPrice ?? 70),
+            customTextPrice: Number((p.builderConfig as any).customTextPrice ?? 49),
             frontPlacementFee: Number(p.builderConfig.frontPlacementFee),
             backPlacementFee: Number(p.builderConfig.backPlacementFee),
             twoSidePrintFee: Number((p.builderConfig as any).twoSidePrintFee ?? 100),
@@ -699,6 +701,13 @@ export async function quoteConfiguration(req: Request, res: Response, next: Next
         addonsTotal: quote.addonsTotal,
         customUploadsTotal: quote.customUploadsTotal,
         breakdown: quote.breakdown,
+        layerPrintSpecs: quote.validated.normalizedLayers.map((l) => ({
+          placementKey: l.placementKey,
+          side: l.side,
+          layerType: l.layerType,
+          resolvedTitle: l.resolvedTitle,
+          ...l.printSpec,
+        })),
       },
     });
   } catch (err) {
@@ -879,6 +888,7 @@ export async function getConfigurationById(req: Request, res: Response, next: Ne
           rotationDeg: Number(l.rotationDeg || 0),
           physicalWidthInches: l.physicalWidthInches ? Number(l.physicalWidthInches) : null,
           physicalHeightInches: l.physicalHeightInches ? Number(l.physicalHeightInches) : null,
+          metadata: (l.metadata as Record<string, any>) || null,
           design: l.design
             ? {
                 ...l.design,

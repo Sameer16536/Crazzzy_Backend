@@ -2,7 +2,7 @@ import { prisma } from '../../config/db';
 import { createError } from '../../middlewares/errorMiddleware';
 
 export interface LayerInput {
-  layerType: 'DESIGN' | 'ADDON' | 'CUSTOM_UPLOAD';
+  layerType: 'DESIGN' | 'ADDON' | 'CUSTOM_UPLOAD' | 'CUSTOM_TEXT';
   designId?: number | null;
   addonId?: number | null;
   customUploadId?: string | null;
@@ -14,6 +14,19 @@ export interface LayerInput {
   normHeight: number;
   rotationDeg?: number;
   metadata?: Record<string, any> | null;
+}
+
+export interface LayerPrintSpec {
+  placementZoneName: string;
+  physicalWidthInches: number;
+  physicalHeightInches: number;
+  physicalWidthCm: number;
+  physicalHeightCm: number;
+  zoneMaxWidthInches: number;
+  zoneMaxHeightInches: number;
+  scalePercent: number;
+  offsetXInches: number;
+  offsetYInches: number;
 }
 
 export interface ConfigurationValidationInput {
@@ -47,6 +60,8 @@ export async function getEffectiveBuilderConfig(productId?: number) {
       allowSameZoneMultiple: false,
       customUploadEnabled: true,
       customUploadPrice: 149,
+      customLogoUploadPrice: 70,
+      customTextPrice: 49,
       addonsEnabled: true,
       maxUploadSizeMb: 10,
       minDpiWarning: 150,
@@ -58,7 +73,7 @@ export async function getEffectiveBuilderConfig(productId?: number) {
       backPlacementFee: 0,
       twoSidePrintFee: 100,
       disclaimerEmail: 'support@crazzzy.in',
-      disclaimerPhone: '+91-9876543210',
+      disclaimerPhone: '+91-9987355267',
       rankingWindowDays: 30,
       sizeChartData: null,
       isActive: true,
@@ -68,6 +83,8 @@ export async function getEffectiveBuilderConfig(productId?: number) {
   return {
     ...base,
     customUploadPrice: Number(base.customUploadPrice),
+    customLogoUploadPrice: Number((base as any).customLogoUploadPrice ?? 70),
+    customTextPrice: Number((base as any).customTextPrice ?? 49),
     frontPlacementFee: Number(base.frontPlacementFee),
     backPlacementFee: Number(base.backPlacementFee),
     twoSidePrintFee: Number((base as any).twoSidePrintFee ?? 100),
@@ -185,24 +202,34 @@ export async function validateBuilderConfiguration(input: ConfigurationValidatio
       : 0;
   const effectiveLayerCount = layers.length - pairedSleeveCount;
 
-  if (effectiveLayerCount > config.maxTotalLayers) {
-    throw createError(400, `Maximum ${config.maxTotalLayers} total artwork layers allowed.`);
+  if (effectiveLayerCount > config.maxTotalLayers + 2) {
+    throw createError(400, `Maximum ${config.maxTotalLayers + 2} total artwork layers allowed.`);
   }
 
-  // Separate main/custom layers vs addon layers for side limits
-  const mainLayers = layers.filter((l) => l.layerType === 'DESIGN' || l.layerType === 'CUSTOM_UPLOAD');
-  const frontMainCount = mainLayers.filter((l) => l.side === 'FRONT').length;
-  const backMainCount = mainLayers.filter((l) => l.side === 'BACK').length;
+  // Main centre graphic slots vs chest logo & custom text layers
+  const mainGraphicLayers = layers.filter(
+    (l) =>
+      l.layerType === 'DESIGN' ||
+      (l.layerType === 'CUSTOM_UPLOAD' && l.placementKey !== 'left_chest')
+  );
+  const customTextCentreLayers = layers.filter(
+    (l) => l.layerType === 'CUSTOM_TEXT' && l.placementKey !== 'left_chest'
+  );
+  const frontMainCount = mainGraphicLayers.filter((l) => l.side === 'FRONT').length;
+  const backMainCount = mainGraphicLayers.filter((l) => l.side === 'BACK').length;
 
-  if (config.mainDesignEnabled && mainLayers.length === 0) {
-    throw createError(400, 'Please select at least one Front or Back design (or upload custom artwork) before adding to cart.');
+  if (config.mainDesignEnabled && mainGraphicLayers.length === 0 && customTextCentreLayers.length === 0) {
+    throw createError(400, 'Please add a Front or Back design, custom upload, or custom text before continuing.');
   }
 
   if (frontMainCount > config.maxFrontLayers) {
-    throw createError(400, `Maximum ${config.maxFrontLayers} front design(s) allowed.`);
+    throw createError(400, `Maximum ${config.maxFrontLayers} front main graphic(s) allowed.`);
   }
   if (backMainCount > config.maxBackLayers) {
-    throw createError(400, `Maximum ${config.maxBackLayers} back design(s) allowed.`);
+    throw createError(400, `Maximum ${config.maxBackLayers} back main graphic(s) allowed.`);
+  }
+  if (customTextCentreLayers.filter((l) => l.side === 'FRONT').length > 2 || customTextCentreLayers.filter((l) => l.side === 'BACK').length > 2) {
+    throw createError(400, 'Maximum 2 custom text blocks allowed per side.');
   }
 
   const zoneMap = new Map(printZones.map((z) => [z.placementKey, z]));
@@ -259,23 +286,33 @@ export async function validateBuilderConfiguration(input: ConfigurationValidatio
     }
   }
 
-  // Same-zone multiple check
+  // Same-zone multiple check (allow CUSTOM_TEXT to pair cleanly with graphic layers or up to 2 text blocks in a zone)
   if (!config.allowSameZoneMultiple) {
-    const occupiedZones = new Set<string>();
+    const occupiedGraphicZones = new Set<string>();
+    const chestLogoOccupied = new Set<string>();
     for (const l of layers) {
-      if (occupiedZones.has(l.placementKey)) {
-        const z = zoneMap.get(l.placementKey);
-        throw createError(400, `Multiple layers cannot occupy "${z?.name || l.placementKey}". Remove or replace the existing artwork.`);
+      if (l.placementKey === 'left_chest') {
+        if (chestLogoOccupied.has(l.placementKey)) {
+          throw createError(400, 'Only one Left Chest logo or text block is allowed at a time.');
+        }
+        chestLogoOccupied.add(l.placementKey);
+        continue;
       }
-      occupiedZones.add(l.placementKey);
+      if (l.layerType === 'CUSTOM_TEXT') continue;
+      if (occupiedGraphicZones.has(l.placementKey)) {
+        const z = zoneMap.get(l.placementKey);
+        throw createError(400, `Multiple designs cannot occupy "${z?.name || l.placementKey}". Remove or replace the existing artwork.`);
+      }
+      occupiedGraphicZones.add(l.placementKey);
     }
   }
 
-  // Overlap check (allow ADDON badges like chest logo / sleeve prints to coexist with main DESIGN/CUSTOM_UPLOAD layers)
+  // Overlap check (allow ADDON badges & CUSTOM_TEXT blocks to layer cleanly over main designs inside safe print zone)
   if (!config.allowOverlap) {
     for (let i = 0; i < layers.length; i++) {
       for (let j = i + 1; j < layers.length; j++) {
         if (layers[i].layerType === 'ADDON' || layers[j].layerType === 'ADDON') continue;
+        if (layers[i].layerType === 'CUSTOM_TEXT' || layers[j].layerType === 'CUSTOM_TEXT') continue;
         if (boxesOverlap(layers[i], layers[j])) {
           throw createError(400, 'Artwork layers cannot overlap under current product configuration.');
         }
@@ -292,6 +329,7 @@ export async function validateBuilderConfiguration(input: ConfigurationValidatio
     LayerInput & {
       physicalWidthInches: number;
       physicalHeightInches: number;
+      printSpec: LayerPrintSpec;
       resolvedTitle: string;
     }
   > = [];
@@ -327,8 +365,34 @@ export async function validateBuilderConfiguration(input: ConfigurationValidatio
 
     const scaleRatioW = layer.normWidth / zone.normWidth;
     const scaleRatioH = layer.normHeight / zone.normHeight;
-    const physicalWidthInches = Number((zone.maxWidthInches * Math.min(1, scaleRatioW)).toFixed(2));
-    const physicalHeightInches = Number((zone.maxHeightInches * Math.min(1, scaleRatioH)).toFixed(2));
+    const physicalWidthInches = Number((zone.maxWidthInches * Math.min(1.005, scaleRatioW)).toFixed(2));
+    const physicalHeightInches = Number((zone.maxHeightInches * Math.min(1.005, scaleRatioH)).toFixed(2));
+    const physicalWidthCm = Number((physicalWidthInches * 2.54).toFixed(1));
+    const physicalHeightCm = Number((physicalHeightInches * 2.54).toFixed(1));
+    const offsetXInches = Number(
+      (((layer.normX + layer.normWidth / 2 - (zone.normX + zone.normWidth / 2)) / zone.normWidth) * zone.maxWidthInches).toFixed(2)
+    );
+    const offsetYInches = Number(
+      (((layer.normY + layer.normHeight / 2 - (zone.normY + zone.normHeight / 2)) / zone.normHeight) * zone.maxHeightInches).toFixed(2)
+    );
+    const scalePercent = Math.max(10, Math.min(100, Math.round(Math.max(scaleRatioW, scaleRatioH) * 100)));
+    const printSpec: LayerPrintSpec = {
+      placementZoneName: zone.name,
+      physicalWidthInches,
+      physicalHeightInches,
+      physicalWidthCm,
+      physicalHeightCm,
+      zoneMaxWidthInches: zone.maxWidthInches,
+      zoneMaxHeightInches: zone.maxHeightInches,
+      scalePercent,
+      offsetXInches,
+      offsetYInches,
+    };
+
+    const enrichedMetadata = {
+      ...(layer.metadata || {}),
+      printSpec,
+    };
 
     if (layer.layerType === 'DESIGN') {
       const design = layer.designId ? designMap.get(layer.designId) : null;
@@ -356,8 +420,10 @@ export async function validateBuilderConfiguration(input: ConfigurationValidatio
 
       normalizedLayers.push({
         ...layer,
+        metadata: enrichedMetadata,
         physicalWidthInches,
         physicalHeightInches,
+        printSpec,
         resolvedTitle: design.title,
       });
     } else if (layer.layerType === 'ADDON') {
@@ -393,8 +459,10 @@ export async function validateBuilderConfiguration(input: ConfigurationValidatio
 
       normalizedLayers.push({
         ...layer,
+        metadata: enrichedMetadata,
         physicalWidthInches,
         physicalHeightInches,
+        printSpec,
         resolvedTitle: addon.name,
       });
     } else if (layer.layerType === 'CUSTOM_UPLOAD') {
@@ -411,9 +479,29 @@ export async function validateBuilderConfiguration(input: ConfigurationValidatio
 
       normalizedLayers.push({
         ...layer,
+        metadata: enrichedMetadata,
         physicalWidthInches,
         physicalHeightInches,
+        printSpec,
         resolvedTitle: upload.originalFilename,
+      });
+    } else if (layer.layerType === 'CUSTOM_TEXT') {
+      const textValue = String(layer.metadata?.text || '').trim();
+      const numberValue = String(layer.metadata?.numberText || '').trim();
+      if (!textValue && !numberValue) {
+        throw createError(400, 'Custom text cannot be empty.');
+      }
+      if (textValue.length > 80 || numberValue.length > 12) {
+        throw createError(400, 'Custom text exceeds allowed character limits.');
+      }
+      const label = [textValue, numberValue ? `#${numberValue}` : ''].filter(Boolean).join(' ');
+      normalizedLayers.push({
+        ...layer,
+        metadata: enrichedMetadata,
+        physicalWidthInches,
+        physicalHeightInches,
+        printSpec,
+        resolvedTitle: `Text: ${label}`,
       });
     } else {
       throw createError(400, `Unsupported layerType "${layer.layerType}"`);

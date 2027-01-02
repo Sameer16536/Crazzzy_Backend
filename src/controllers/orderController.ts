@@ -89,7 +89,7 @@ export async function createOrder(req: Request, res: Response, next: NextFunctio
           userId,
           guestToken: cfg.guestToken,
           layers: cfg.layers.map((l) => ({
-            layerType: l.layerType as 'DESIGN' | 'ADDON' | 'CUSTOM_UPLOAD',
+            layerType: l.layerType as 'DESIGN' | 'ADDON' | 'CUSTOM_UPLOAD' | 'CUSTOM_TEXT',
             designId: l.designId,
             addonId: l.addonId,
             customUploadId: l.customUploadId,

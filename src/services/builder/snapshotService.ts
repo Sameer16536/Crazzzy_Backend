@@ -35,7 +35,7 @@ export async function createImmutableSnapshotFromConfig(
     userId,
     guestToken: configRecord.guestToken,
     layers: configRecord.layers.map((l) => ({
-      layerType: l.layerType as 'DESIGN' | 'ADDON' | 'CUSTOM_UPLOAD',
+      layerType: l.layerType as 'DESIGN' | 'ADDON' | 'CUSTOM_UPLOAD' | 'CUSTOM_TEXT',
       designId: l.designId,
       addonId: l.addonId,
       customUploadId: l.customUploadId,
@@ -104,6 +104,9 @@ export async function createImmutableSnapshotFromConfig(
         rotationDeg: l.rotationDeg || 0,
         physicalWidthInches: l.physicalWidthInches,
         physicalHeightInches: l.physicalHeightInches,
+        printSpec: (l as any).printSpec || l.metadata?.printSpec || null,
+        textSpec: l.layerType === 'CUSTOM_TEXT' ? l.metadata || null : null,
+        metadata: l.metadata || null,
         design: design
           ? {
               id: design.id,
