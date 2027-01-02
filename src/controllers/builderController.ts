@@ -10,7 +10,7 @@ import {
   validateBuilderConfiguration,
 } from '../services/builder/builderValidationService';
 import { calculateBuilderQuote } from '../services/builder/builderPricingService';
-import { validateAndAnalyzeCustomUpload, fitArtworkToPrintZone } from '../services/builder/uploadValidationService';
+import { validateAndAnalyzeCustomUpload, fitArtworkToPrintZone, sharpenUploadedArtwork } from '../services/builder/uploadValidationService';
 import { storePreviewAsset, storeProductionAsset } from '../services/builder/storageService';
 
 function getGuestToken(req: Request): string | null {
@@ -115,9 +115,16 @@ export async function getBuilderBootstrap(req: Request, res: Response, next: Nex
  */
 export async function getBuilderCategories(req: Request, res: Response, next: NextFunction) {
   try {
-    const cacheKey = 'builder:categories:public';
+    const productIdParam = req.query.productId ? parseInt(req.query.productId as string, 10) : null;
+    const cacheKey = `builder:categories:public:${productIdParam || 'all'}`;
     const cached = appCache.get(cacheKey);
     if (cached) return res.json(cached);
+
+    const productRecord =
+      productIdParam && !isNaN(productIdParam)
+        ? await prisma.product.findUnique({ where: { id: productIdParam }, select: { slug: true } })
+        : null;
+    const isToteProduct = Boolean(productRecord?.slug.includes('tote'));
 
     const [categories, tags] = await Promise.all([
       prisma.designCategory.findMany({
@@ -139,10 +146,31 @@ export async function getBuilderCategories(req: Request, res: Response, next: Ne
       }),
     ]);
 
+    // Identify Tote Bag subtree so Tote Bag designs stay in their own dedicated section
+    const toteRoot = categories.find((c) => c.slug === 'tote-bag-designs');
+    const toteIds = new Set<number>();
+    if (toteRoot) {
+      toteIds.add(toteRoot.id);
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const c of categories) {
+          if (c.parentId && toteIds.has(c.parentId) && !toteIds.has(c.id)) {
+            toteIds.add(c.id);
+            changed = true;
+          }
+        }
+      }
+    }
+
+    const filteredCategories = productIdParam
+      ? categories.filter((c) => (isToteProduct ? toteIds.has(c.id) : !toteIds.has(c.id)))
+      : categories;
+
     const nodeMap = new Map<number, any>();
     const roots: any[] = [];
 
-    for (const c of categories) {
+    for (const c of filteredCategories) {
       nodeMap.set(c.id, {
         id: c.id,
         name: c.name,
@@ -228,6 +256,7 @@ export async function getBuilderDesigns(req: Request, res: Response, next: NextF
     const tag = ((req.query.tag as string) || '').trim();
     const sort = ((req.query.sort as string) || 'recommended').toLowerCase();
     const placementKey = ((req.query.placementKey as string) || '').trim();
+    const productId = req.query.productId ? parseInt(req.query.productId as string, 10) : null;
     const colorId = req.query.colorId ? parseInt(req.query.colorId as string, 10) : null;
     const sizeId = req.query.sizeId ? parseInt(req.query.sizeId as string, 10) : null;
 
@@ -246,6 +275,37 @@ export async function getBuilderDesigns(req: Request, res: Response, next: NextF
     const andFilters: Prisma.DesignWhereInput[] = [
       { isActive: true, isArchived: false },
     ];
+
+    // Separate Tote Bag designs from T-Shirt designs while still honoring explicit allowedProductIds
+    if (productId && !isNaN(productId)) {
+      const targetProd = await prisma.product.findUnique({ where: { id: productId }, select: { slug: true } });
+      const toteCatIds = await getDescendantCategoryIds('tote-bag-designs');
+      const isToteProd = Boolean(targetProd?.slug.includes('tote'));
+
+      andFilters.push({
+        OR: [
+          { compatibility: null },
+          { compatibility: { allowedProductIds: { isEmpty: true } } },
+          { compatibility: { allowedProductIds: { has: productId } } },
+        ],
+      });
+
+      if (isToteProd) {
+        andFilters.push({
+          OR: [
+            ...(toteCatIds.length ? [{ categories: { some: { categoryId: { in: toteCatIds } } } }] : []),
+            { compatibility: { allowedProductIds: { has: productId } } },
+          ],
+        });
+      } else if (toteCatIds.length) {
+        andFilters.push({
+          OR: [
+            { categories: { none: { categoryId: { in: toteCatIds } } } },
+            { compatibility: { allowedProductIds: { has: productId } } },
+          ],
+        });
+      }
+    }
 
     if (categoryIds) {
       andFilters.push({
@@ -557,9 +617,26 @@ export async function uploadCustomArtwork(req: Request, res: Response, next: Nex
       color?.hexCode
     );
 
+    const sharpenMode = String(req.body.sharpen || 'auto').toLowerCase();
+    const shouldSharpen =
+      sharpenMode === 'always' ||
+      (sharpenMode !== 'none' &&
+        (analysis.effectiveDpiAtRecommendedSize < 180 || analysis.widthPx < 1600));
+
+    let workingBuffer = req.file.buffer;
+    let wasSharpened = false;
+    if (shouldSharpen) {
+      try {
+        workingBuffer = await sharpenUploadedArtwork(req.file.buffer, analysis.mimeType);
+        wasSharpened = true;
+      } catch {
+        workingBuffer = req.file.buffer;
+      }
+    }
+
     const userId = req.user?.id || null;
     const guestToken = getGuestToken(req) || (!userId ? crypto.randomUUID() : null);
-    const sha256 = crypto.createHash('sha256').update(req.file.buffer).digest('hex');
+    const sha256 = crypto.createHash('sha256').update(workingBuffer).digest('hex');
 
     // Duplicate upload check for same user/guest — reuse existing active upload cleanly
     if (userId || guestToken) {
@@ -590,6 +667,7 @@ export async function uploadCustomArtwork(req: Request, res: Response, next: Nex
             recommendedPhysicalWidthInches: fit.widthInches,
             recommendedPhysicalHeightInches: fit.heightInches,
             effectiveDpiAtRecommendedSize: fit.effectiveDpi,
+            wasSharpened,
             warnings: analysis.warnings,
           },
         });
@@ -597,8 +675,8 @@ export async function uploadCustomArtwork(req: Request, res: Response, next: Nex
     }
 
     const [previewAsset, productionAsset] = await Promise.all([
-      storePreviewAsset(req.file.buffer, 'crazzzy/builder/custom-previews', { maxWidth: 1000 }),
-      storeProductionAsset(req.file.buffer, req.file.originalname, analysis.mimeType, 'custom-uploads'),
+      storePreviewAsset(workingBuffer, 'crazzzy/builder/custom-previews', { maxWidth: 1000 }),
+      storeProductionAsset(workingBuffer, req.file.originalname, analysis.mimeType, 'custom-uploads'),
     ]);
 
     if (!productionAsset.storageKey) {
@@ -611,7 +689,7 @@ export async function uploadCustomArtwork(req: Request, res: Response, next: Nex
         guestToken,
         originalFilename: req.file.originalname.slice(0, 255),
         mimeType: analysis.mimeType,
-        fileSizeBytes: req.file.buffer.byteLength,
+        fileSizeBytes: workingBuffer.byteLength,
         widthPx: analysis.widthPx,
         heightPx: analysis.heightPx,
         dpiX: analysis.dpiX,
@@ -646,6 +724,7 @@ export async function uploadCustomArtwork(req: Request, res: Response, next: Nex
         recommendedPhysicalWidthInches: analysis.recommendedPhysicalWidthInches,
         recommendedPhysicalHeightInches: analysis.recommendedPhysicalHeightInches,
         effectiveDpiAtRecommendedSize: analysis.effectiveDpiAtRecommendedSize,
+        wasSharpened,
         warnings: analysis.warnings,
       },
     });

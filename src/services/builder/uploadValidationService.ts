@@ -266,3 +266,18 @@ function isLightColor(hex: string): boolean {
   const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
   return lum > 180;
 }
+
+/**
+ * Applies gentle edge-preserving unsharp mask via Sharp while preserving alpha transparency
+ * for uploaded PNG/JPG customer artwork so lower-DPI or soft graphics print crisper.
+ */
+export async function sharpenUploadedArtwork(
+  buffer: Buffer,
+  mimeType: 'image/png' | 'image/jpeg'
+): Promise<Buffer> {
+  const pipeline = sharp(buffer).sharpen({ sigma: 1.05, m1: 0.75, m2: 1.5 });
+  if (mimeType === 'image/jpeg') {
+    return pipeline.jpeg({ quality: 95, mozjpeg: true }).toBuffer();
+  }
+  return pipeline.png({ compressionLevel: 8 }).toBuffer();
+}
