@@ -36,6 +36,7 @@ export interface ConfigurationValidationInput {
   quantity?: number;
   layers: LayerInput[];
   disclaimerAccepted?: boolean;
+  allowQuoteWithoutMain?: boolean;
   userId?: number | null;
   guestToken?: string | null;
 }
@@ -218,7 +219,12 @@ export async function validateBuilderConfiguration(input: ConfigurationValidatio
   const frontMainCount = mainGraphicLayers.filter((l) => l.side === 'FRONT').length;
   const backMainCount = mainGraphicLayers.filter((l) => l.side === 'BACK').length;
 
-  if (config.mainDesignEnabled && mainGraphicLayers.length === 0 && customTextCentreLayers.length === 0) {
+  if (
+    !input.allowQuoteWithoutMain &&
+    config.mainDesignEnabled &&
+    mainGraphicLayers.length === 0 &&
+    customTextCentreLayers.length === 0
+  ) {
     throw createError(400, 'Please add a Front or Back design, custom upload, or custom text before continuing.');
   }
 
@@ -307,11 +313,12 @@ export async function validateBuilderConfiguration(input: ConfigurationValidatio
     }
   }
 
-  // Overlap check (allow ADDON badges & CUSTOM_TEXT blocks to layer cleanly over main designs inside safe print zone)
+  // Overlap check (allow ADDON badges, left_chest logo, & CUSTOM_TEXT blocks to coexist cleanly)
   if (!config.allowOverlap) {
     for (let i = 0; i < layers.length; i++) {
       for (let j = i + 1; j < layers.length; j++) {
         if (layers[i].layerType === 'ADDON' || layers[j].layerType === 'ADDON') continue;
+        if (layers[i].placementKey === 'left_chest' || layers[j].placementKey === 'left_chest') continue;
         if (layers[i].layerType === 'CUSTOM_TEXT' || layers[j].layerType === 'CUSTOM_TEXT') continue;
         if (boxesOverlap(layers[i], layers[j])) {
           throw createError(400, 'Artwork layers cannot overlap under current product configuration.');

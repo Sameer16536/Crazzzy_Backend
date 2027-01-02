@@ -684,6 +684,7 @@ export async function quoteConfiguration(req: Request, res: Response, next: Next
   try {
     const quote = await calculateBuilderQuote({
       ...req.body,
+      allowQuoteWithoutMain: true,
       userId: req.user?.id || null,
       guestToken: getGuestToken(req),
     });
