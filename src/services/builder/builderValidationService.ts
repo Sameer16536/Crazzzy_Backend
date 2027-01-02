@@ -292,25 +292,21 @@ export async function validateBuilderConfiguration(input: ConfigurationValidatio
     }
   }
 
-  // Enforce mutual exclusion on the same side between a center Design/Upload graphic and center Text/Name-Number
-  for (const side of ['FRONT', 'BACK'] as const) {
-    const hasSideGraphic = layers.some(
-      (l) =>
-        l.side === side &&
-        (l.layerType === 'DESIGN' || (l.layerType === 'CUSTOM_UPLOAD' && l.placementKey !== 'left_chest'))
+  // Enforce mutual exclusion between Front Center Design/Upload and Left Chest Logo
+  const hasFrontCenterGraphic = layers.some(
+    (l) =>
+      l.side === 'FRONT' &&
+      (l.layerType === 'DESIGN' || (l.layerType === 'CUSTOM_UPLOAD' && l.placementKey !== 'left_chest'))
+  );
+  const hasLeftChestLogo = layers.some((l) => l.placementKey === 'left_chest');
+  if (hasFrontCenterGraphic && hasLeftChestLogo) {
+    throw createError(
+      400,
+      'Front design and Left Chest logo cannot be used together. Remove one or place your main design on the Back.'
     );
-    const hasSideCenterText = layers.some(
-      (l) => l.side === side && l.layerType === 'CUSTOM_TEXT' && l.placementKey !== 'left_chest'
-    );
-    if (hasSideGraphic && hasSideCenterText) {
-      throw createError(
-        400,
-        `Cannot combine a design and custom text/name-number on the ${side.toLowerCase()} side. Remove one or place it on the opposite side.`
-      );
-    }
   }
 
-  // Same-zone multiple check (allow up to 2 text blocks in a zone when no graphic occupies it)
+  // Same-zone multiple check (allow CUSTOM_TEXT to pair cleanly with graphic layers or up to 2 text blocks in a zone)
   if (!config.allowSameZoneMultiple) {
     const occupiedGraphicZones = new Set<string>();
     const chestLogoOccupied = new Set<string>();
